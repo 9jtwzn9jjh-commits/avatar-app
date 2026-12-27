@@ -15,9 +15,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261228a";
+} from "./behavior_director.js?v=20261228b";
 
-const ASSET_VERSION = "20261228a";
+const ASSET_VERSION = "20261228b";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -99,7 +99,6 @@ uniform sampler2D u_torsoTex;  // 768x320 lower torso extension for tall mobile 
 uniform sampler2D u_upperTex;
 uniform sampler2D u_upperFlow;
 uniform sampler2D u_lowerTex;
-uniform sampler2D u_lowerFlow;
 
 uniform vec2  u_canvasSize;
 uniform vec2  u_imgSize;       // 768, 1344 (virtual portrait height)
@@ -236,43 +235,37 @@ vec3 evalUpperFull(vec2 loc) {
   }
 }
 
-// Lower face evaluation: speaking viseme morph + emotion rest mouth morph
-vec3 evalSpeakViseme(vec2 loc, out vec2 fOut) {
-  vec2 fCur;
-  vec3 cCur = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakA.x, u_lSpeakA.y, u_lSpeakA.z, 0.10, 0.90, loc, fCur);
+// Lower face evaluation: direct dense real-frame sequences (ZERO optical-flow smearing!)
+vec3 sampleLowerTile(float idx, vec2 loc) {
+  vec2 pad = 1.0 / u_lBoxPx.zw;
+  return texture2D(u_lowerTex, tileUv(u_lGrid, idx, loc, pad)).rgb;
+}
+
+vec3 evalLowerPair(float i0, float i1, float t, vec2 loc) {
+  if (t <= 0.005 || abs(i0 - i1) < 0.5) return sampleLowerTile(i0, loc);
+  if (t >= 0.995) return sampleLowerTile(i1, loc);
+  return mix(sampleLowerTile(i0, loc), sampleLowerTile(i1, loc), smoothstep(0.16, 0.84, t));
+}
+
+vec3 evalSpeakViseme(vec2 loc) {
+  vec3 cCur = evalLowerPair(u_lSpeakA.x, u_lSpeakA.y, u_lSpeakA.z, loc);
   float vb = clamp(u_lSpeakA.w, 0.0, 1.0);
-  if (vb >= 0.995) {
-    fOut = fCur;
-    return cCur;
-  }
-  vec2 fPrev;
-  vec3 cPrev = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakB.x, u_lSpeakB.y, u_lSpeakB.z, 0.10, 0.90, loc, fPrev);
-  vec2 d = fCur - fPrev;
-  vec2 fTmp;
-  vec3 wPrev = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakB.x, u_lSpeakB.y, u_lSpeakB.z, 0.10, 0.90, loc - d * vb, fTmp);
-  vec3 wCur  = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakA.x, u_lSpeakA.y, u_lSpeakA.z, 0.10, 0.90, loc + d * (1.0 - vb), fTmp);
-  fOut = mix(fPrev, fCur, vb);
-  return mix(wPrev, wCur, smoothstep(0.12, 0.88, vb));
+  if (vb >= 0.995) return cCur;
+  vec3 cPrev = evalLowerPair(u_lSpeakB.x, u_lSpeakB.y, u_lSpeakB.z, loc);
+  return mix(cPrev, cCur, smoothstep(0.10, 0.90, vb));
 }
 
 vec3 evalLowerFull(vec2 loc) {
   float sb = clamp(u_lRest.w, 0.0, 1.0);
-  vec2 fRest;
   if (sb <= 0.005) {
-    return flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc, fRest);
+    return evalLowerPair(u_lRest.x, u_lRest.y, u_lRest.z, loc);
   }
   if (sb >= 0.995) {
-    vec2 fSp;
-    return evalSpeakViseme(loc, fSp);
+    return evalSpeakViseme(loc);
   }
-  vec3 cRest = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc, fRest);
-  vec2 fSp;
-  vec3 cSp = evalSpeakViseme(loc, fSp);
-  vec2 d = fSp - fRest;
-  vec2 fTmp;
-  vec3 wRest = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc - d * sb, fTmp);
-  vec3 wSp   = evalSpeakViseme(loc + d * (1.0 - sb), fTmp);
-  return mix(wRest, wSp, smoothstep(0.12, 0.88, sb));
+  vec3 cRest = evalLowerPair(u_lRest.x, u_lRest.y, u_lRest.z, loc);
+  vec3 cSp = evalSpeakViseme(loc);
+  return mix(cRest, cSp, smoothstep(0.08, 0.92, sb));
 }
 
 vec3 sampleBasePortrait(vec2 pPx) {
@@ -349,9 +342,10 @@ void main() {
   if (lAlpha > 0.004) {
     vec2 lLoc = (pCan - u_lBoxPx.xy) / u_lBoxPx.zw;
     if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
-      vec2 dl = (pCan - vec2(384.0, 546.0)) / vec2(146.0, 106.0);
-      float lr = length(dl);
-      float lm = smoothstep(1.0, 0.64, lr) * lAlpha;
+      vec2 dlo = pCan - vec2(384.0, 562.0);
+      float lry = dlo.y < 0.0 ? 126.0 : 150.0;
+      float lr = length(vec2(dlo.x / 162.0, dlo.y / lry));
+      float lm = smoothstep(1.0, 0.72, lr) * lAlpha;
       if (lm > 0.002) {
         vec3 lCol = evalLowerFull(lLoc);
         col = mix(col, lCol, lm);
@@ -441,6 +435,13 @@ export class AvatarController {
     this._postureCur = { zoom: 1.0, nodY: 0.0, roll: 0.0 };
     this._postureTgt = { zoom: 1.0, nodY: 0.0, roll: 0.0 };
     this._nodAnim = null;
+    this._tiltAnim = null;
+    this._nodSpring = { pos: 0, vel: 0 };
+    this._driftTimer = 1.8;
+    this._driftTgt = { nodY: 0, roll: 0, zoom: 1.0 };
+    this._driftCur = { nodY: 0, roll: 0, zoom: 1.0 };
+    this._prevSpeechEnergy = 0;
+    this._speechNodCooldown = 0;
     this._headCur = { yaw: 0, pitch: 0, roll: 0 };
 
     // Bind gesture unlock for iOS Safari autoplay
@@ -501,7 +502,7 @@ export class AvatarController {
     this._vbo = vbo;
 
     const uNames = [
-      "u_baseTex", "u_torsoTex", "u_upperTex", "u_upperFlow", "u_lowerTex", "u_lowerFlow",
+      "u_baseTex", "u_torsoTex", "u_upperTex", "u_upperFlow", "u_lowerTex",
       "u_canvasSize", "u_imgSize", "u_maxFlowPx", "u_posture", "u_track", "u_refCenter",
       "u_uBoxPx", "u_uGrid", "u_uMorph", "u_uState", "u_blink25Idx",
       "u_lBoxPx", "u_lGrid", "u_lRest", "u_lSpeakA", "u_lSpeakB",
@@ -639,7 +640,6 @@ export class AvatarController {
       ["upperTex",  this.manifest.upperAtlas.file],
       ["upperFlow", this.manifest.upperAtlas.flowFile],
       ["lowerTex",  this.manifest.lowerAtlas.file],
-      ["lowerFlow", this.manifest.lowerAtlas.flowFile],
     ];
     let done = 0;
     const loaded = await Promise.all(
@@ -683,13 +683,11 @@ export class AvatarController {
     this._tex.upperTex  = this._createTex(gl, this._images.upperTex,  2);
     this._tex.upperFlow = this._createTex(gl, this._images.upperFlow, 3, true);
     this._tex.lowerTex  = this._createTex(gl, this._images.lowerTex,  4);
-    this._tex.lowerFlow = this._createTex(gl, this._images.lowerFlow, 5, true);
     gl.uniform1i(this._u.u_baseTex,   0);
     gl.uniform1i(this._u.u_torsoTex,  1);
     gl.uniform1i(this._u.u_upperTex,  2);
     gl.uniform1i(this._u.u_upperFlow, 3);
     gl.uniform1i(this._u.u_lowerTex,  4);
-    gl.uniform1i(this._u.u_lowerFlow, 5);
   }
 
   resize(width, height) {
@@ -793,8 +791,8 @@ export class AvatarController {
       this._visTarget = "rest";
       this._stepTarget = 0.0;
       if (prev === "speaking" || prev === "thinking") {
-        // Gently return to relaxed listening state after finishing speech
-        this._listeningResetTimer = 0.85;
+        // Hold conversational expression briefly, then ease gently back to relaxed listening
+        this._listeningResetTimer = 1.45;
       } else {
         this._listeningResetTimer = 0.25;
       }
@@ -845,7 +843,9 @@ export class AvatarController {
   setEmotion(emotionName, intensity = 1.0, { transitionSpeed } = {}) {
     const key = String(emotionName || "calm").toLowerCase().trim();
     const spec = EMOTION_MAP[key] || EMOTION_MAP.calm;
-    const speed = transitionSpeed ? clamp(transitionSpeed * 0.45, 1.8, 5.0) : 2.6;
+    const prevEmo = this._curEmotion;
+    const speed = transitionSpeed ? clamp(transitionSpeed * 0.35, 1.15, 3.2) : 1.55;
+    if (prevEmo && prevEmo !== spec.base && this.director && Math.random() < 0.45) this.director.triggerBlink();
 
     this._targetEmotion = spec.base;
     this._curEmotion = spec.base;
@@ -927,11 +927,21 @@ export class AvatarController {
     this._actionLog.push({ id: resolved, raw, at: performance.now(), source: options.source || "api" });
     if (this._actionLog.length > 40) this._actionLog.shift();
 
-    if (resolved === "head.nod" || resolved === "nod" || resolved === "gesture.emphasis" || resolved === "head.agree") {
+    if (resolved === "head.nod" || resolved === "nod" || resolved === "gesture.emphasis" || resolved === "head.agree" || resolved === "head.punctuate" || resolved === "head.confirm") {
       this._nodAnim = {
         elapsed: 0,
-        dur: clamp(options.duration || 0.52, 0.25, 1.0),
-        strength: clamp(options.strength || 0.75, 0.2, 1.0),
+        dur: clamp(options.duration || 0.52, 0.28, 0.95),
+        strength: clamp(options.strength || 0.72, 0.25, 1.0),
+      };
+      return;
+    }
+    if (resolved === "head.tilt" || resolved === "head.weigh") {
+      const sign = options.sign || (Math.random() < 0.5 ? 1 : -1);
+      this._tiltAnim = {
+        elapsed: 0,
+        dur: clamp(options.duration || 1.5, 0.7, 2.8),
+        strength: clamp(options.strength || 0.62, 0.2, 1.0),
+        sign,
       };
       return;
     }
@@ -1069,55 +1079,50 @@ export class AvatarController {
     const v = VISEME_LIST.includes(visName) ? visName : "rest";
     const s = clamp(stepVal, 0, 3.0);
     const restIdx = this._lowerIdx("rest");
-    if (v === "rest" || s <= 0.04) {
+    if (v === "rest" || s <= 0.03) {
       return [restIdx, restIdx, 0.0];
     }
 
-    // Emotion-tinted full vowel tiles
-    let fullKey = v;
-    if (this._curTint === "warm" && (v === "A" || v === "O" || v === "E" || v === "IY")) {
-      fullKey = `${v}_warm`;
-    } else if (this._curTint === "irony" && (v === "A" || v === "E")) {
-      fullKey = `${v}_irony`;
-    } else if (this._curTint === "serious" && (v === "A" || v === "O")) {
-      fullKey = `${v}_serious`;
+    const seq = this.manifest?.lowerSequences?.[v];
+    if (Array.isArray(seq) && seq.length >= 2) {
+      const norm = Math.pow(clamp(s / 3.0, 0, 1), 0.88);
+      const pos = norm * (seq.length - 1);
+      const i0 = Math.min(seq.length - 1, Math.floor(pos));
+      const i1 = Math.min(seq.length - 1, i0 + 1);
+      const frac = pos - i0;
+      return [this._lowerIdx(seq[i0]), this._lowerIdx(seq[i1]), frac];
     }
-    const fullIdx = this._lowerIdx(fullKey);
-    const midKey = (v === "A" || v === "O" || v === "U" || v === "E" || v === "IY") ? `${v}_mid` : null;
 
-    if (midKey && this.manifest?.lowerMap?.[midKey] !== undefined) {
-      const midIdx = this._lowerIdx(midKey);
-      if (s <= 1.45) {
-        return [restIdx, midIdx, clamp(s / 1.45, 0, 1)];
-      }
-      return [midIdx, fullIdx, clamp((s - 1.45) / 1.55, 0, 1)];
-    }
+    const fullIdx = this._lowerIdx(v);
     return [restIdx, fullIdx, clamp(s / 2.6, 0, 1)];
   }
 
   _step(dt) {
     this._clock += dt;
 
-    // Auto-return to relaxed listening state after speech ends
+    // Auto-return to relaxed listening state after speech ends (slow, natural settle)
     if (this._listeningResetTimer > 0) {
       this._listeningResetTimer -= dt;
       if (this._listeningResetTimer <= 0 && (this._dialogueState === "listening" || this._dialogueState === "idle")) {
         this._curEmotion = "calm";
         this._targetEmotion = "calm";
         this._curTint = "neutral";
-        this._setUpperTarget("neutral", 2.0);
-        this._setRestTarget("rest", 2.0);
+        this._setUpperTarget("neutral", 1.05);
+        this._setRestTarget("rest", 1.05);
         this._postureTgt.roll = 0.0;
         this._postureTgt.zoom = 1.0;
       }
     }
 
-    // Advance director (blinks + occasional subtle micro-glances)
+    // Advance director (organic blinks + brief glances + conversational nods/tilts)
     if (this.director) {
-      this.director.update(dt, {
+      const autoAct = this.director.update(dt, {
         isSpeaking: this._dialogueState === "speaking",
-        hasMotionAction: this._nodAnim !== null,
+        hasMotionAction: this._nodAnim !== null || this._tiltAnim !== null,
       });
+      if (autoAct && autoAct.id) {
+        this.playAction(autoAct.id, autoAct.options || { source: "auto" });
+      }
     }
 
     // Emotion & rest morphs
@@ -1134,55 +1139,113 @@ export class AvatarController {
       if (this._lowerAction.elapsed >= this._lowerAction.dur) this._lowerAction = null;
     }
 
-    // Speech viseme smoothing (fast attack, smooth natural release)
+    // Speech viseme smoothing: crisp attack, smooth step-by-step jaw close at end of speech!
     const isStop = this._visTarget === "PBM" || this._visTarget === "FV";
-    const stepRate = this._stepTarget > this._stepCur ? (isStop ? 38.0 : 26.0) : 16.0;
+    const stepRate = this._speechActive
+      ? (this._stepTarget > this._stepCur ? (isStop ? 36.0 : 26.0) : 16.0)
+      : 8.5; // Smooth visible jaw closing through real frames when speech ends
     this._stepCur = lerp(this._stepCur, this._stepTarget, 1.0 - Math.exp(-stepRate * dt));
-    if (this._visCur !== this._visTarget) {
+    if (this._visCur !== this._visTarget && (this._speechActive || this._stepCur < 0.08)) {
       this._visCur = this._visTarget;
     }
     if (this._visBlend < 1.0) {
-      this._visBlend = Math.min(1.0, this._visBlend + 13.5 * dt); // ~74ms fluid optical-flow transition
+      this._visBlend = Math.min(1.0, this._visBlend + 22.0 * dt); // ~45ms crisp direct transition
     }
 
-    const wantSpeak = (this._speechActive || this._stepCur > 0.10) ? 1.0 : 0.0;
-    const sbRate = wantSpeak > this._speechBlend ? 18.0 : 10.5;
+    // Hold speechBlend high while jaw is still closing, then ease smoothly into emotion resting mouth!
+    const wantSpeak = (this._speechActive || this._stepCur > 0.32) ? 1.0 : 0.0;
+    const sbRate = wantSpeak > this._speechBlend ? 18.0 : 4.4;
     this._speechBlend = lerp(this._speechBlend, wantSpeak, 1.0 - Math.exp(-sbRate * dt));
 
     // Subtle speech-coupled brow lift on vocal emphasis
     const wantBrow = (this._dialogueState === "speaking" && this._curEmotion !== "thinking" && this._curEmotion !== "empathy")
-      ? clamp((this._speechEnergy - 0.28) * 0.55, 0, 0.28)
+      ? clamp((this._speechEnergy - 0.26) * 0.55, 0, 0.28)
       : 0.0;
     this._speechBrowW = lerp(this._speechBrowW, wantBrow, 1.0 - Math.exp(-8.0 * dt));
 
-    // Compute overlay alphas: fade to 0.0 in calm idle so 100% pure untouched living video shows!
+    // Compute overlay alphas (keep upper active during blinks & glances so they always render cleanly!)
+    const hasDirEye = !!(this.director && (
+      this.director.blinkPhase > 0.01 ||
+      (this.director.gazeKey != null && this.director.gazeWeight > 0.01) ||
+      (this.director.microGazeKey != null && this.director.microGazeWeight > 0.01)
+    ));
     const upperNeeded = (this._uTo !== 0 || (this._uFrom !== 0 && this._uT < 0.99) ||
-      this._upperAction !== null || this._speechBrowW > 0.02 ||
-      (this.director?.gazeKey != null)) ? 1.0 : 0.0;
-    const uAlphaRate = upperNeeded > this._uAlpha ? 8.0 : 3.5;
+      this._upperAction !== null || this._speechBrowW > 0.02 || hasDirEye) ? 1.0 : 0.0;
+    const uAlphaRate = upperNeeded > this._uAlpha ? 12.0 : 3.2;
     this._uAlpha = lerp(this._uAlpha, upperNeeded, 1.0 - Math.exp(-uAlphaRate * dt));
 
     const lowerNeeded = (this._speechBlend > 0.015 || this._restTo !== 0 ||
       (this._restFrom !== 0 && this._restT < 0.99) || this._lowerAction !== null) ? 1.0 : 0.0;
-    const lAlphaRate = lowerNeeded > this._lAlpha ? 14.0 : 4.5;
+    const lAlphaRate = lowerNeeded > this._lAlpha ? 16.0 : 3.8;
     this._lAlpha = lerp(this._lAlpha, lowerNeeded, 1.0 - Math.exp(-lAlphaRate * dt));
 
-    // Subtle nod animation (speech emphasis)
-    let nodY = 0.0;
+    // Speech-energy driven organic emphasis nod impulses (damped spring, NEVER sine wave!)
+    this._speechNodCooldown = Math.max(0, this._speechNodCooldown - dt);
+    const eDelta = this._speechEnergy - this._prevSpeechEnergy;
+    this._prevSpeechEnergy = this._speechEnergy;
+    if (this._dialogueState === "speaking" && eDelta > 0.16 && this._speechEnergy > 0.36 && this._speechNodCooldown <= 0) {
+      this._nodSpring.vel += clamp(eDelta * 195.0, 22.0, 68.0);
+      this._speechNodCooldown = 0.48 + Math.random() * 0.45;
+    }
+
+    // Integrate damped spring for organic nod micro-impulses
+    const kSpring = 38.0;
+    const cDamp = 9.5;
+    const acc = -kSpring * this._nodSpring.pos - cDamp * this._nodSpring.vel;
+    this._nodSpring.vel += acc * dt;
+    this._nodSpring.pos = clamp(this._nodSpring.pos + this._nodSpring.vel * dt, -10.0, 18.0);
+
+    // Explicit conversational nod (clearly visible on mobile: up to ~22px on 1344px portrait)
+    let nodY = this._nodSpring.pos;
     if (this._nodAnim) {
       this._nodAnim.elapsed += dt;
       const p = this._nodAnim.elapsed / this._nodAnim.dur;
       if (p >= 1.0) {
         this._nodAnim = null;
       } else {
-        nodY = Math.sin(p * Math.PI) * 5.5 * this._nodAnim.strength;
+        // Asymmetric human nod: quicker dip down, gentler lift back
+        const dip = p < 0.42
+          ? smoothstep(0.0, 0.42, p)
+          : 1.0 - smoothstep(0.42, 1.0, p);
+        nodY += dip * 22.0 * this._nodAnim.strength;
       }
     }
 
-    const posRate = 4.2;
-    this._postureCur.zoom = lerp(this._postureCur.zoom, this._postureTgt.zoom, 1.0 - Math.exp(-posRate * dt));
-    this._postureCur.roll = lerp(this._postureCur.roll, this._postureTgt.roll, 1.0 - Math.exp(-posRate * dt));
-    this._postureCur.nodY = lerp(this._postureCur.nodY, nodY, 1.0 - Math.exp(-12.0 * dt));
+    // Explicit conversational slight head tilt (modest ±2.0–3.2 deg, zero horizontal wandering)
+    let tiltRoll = 0.0;
+    if (this._tiltAnim) {
+      this._tiltAnim.elapsed += dt;
+      const p = this._tiltAnim.elapsed / this._tiltAnim.dur;
+      if (p >= 1.0) {
+        this._tiltAnim = null;
+      } else {
+        const env = smoothstep(0.0, 0.28, p) * (1.0 - smoothstep(0.66, 1.0, p));
+        tiltRoll = env * 0.044 * this._tiltAnim.strength * this._tiltAnim.sign;
+      }
+    }
+
+    // Aperiodic low-frequency living posture drift (updates every 2.4–4.6s, never periodic)
+    this._driftTimer -= dt;
+    if (this._driftTimer <= 0) {
+      this._driftTimer = 2.4 + Math.random() * 2.2;
+      const spkBoost = this._dialogueState === "speaking" ? 1.35 : 1.0;
+      this._driftTgt.nodY = (Math.random() * 2 - 1) * 7.5 * spkBoost;
+      this._driftTgt.roll = (Math.random() * 2 - 1) * 0.022 * spkBoost;
+      this._driftTgt.zoom = 1.004 + Math.random() * 0.014 * spkBoost;
+    }
+    const dRate = 1.15;
+    this._driftCur.nodY = lerp(this._driftCur.nodY, this._driftTgt.nodY, 1.0 - Math.exp(-dRate * dt));
+    this._driftCur.roll = lerp(this._driftCur.roll, this._driftTgt.roll, 1.0 - Math.exp(-dRate * dt));
+    this._driftCur.zoom = lerp(this._driftCur.zoom, this._driftTgt.zoom, 1.0 - Math.exp(-dRate * dt));
+
+    const posRate = 3.6;
+    const tgtZoom = this._postureTgt.zoom * this._driftCur.zoom;
+    const tgtRoll = clamp(this._postureTgt.roll + tiltRoll + this._driftCur.roll, -0.075, 0.075);
+    const tgtNodY = clamp(nodY + this._driftCur.nodY, -16.0, 30.0);
+
+    this._postureCur.zoom = lerp(this._postureCur.zoom, tgtZoom, 1.0 - Math.exp(-posRate * dt));
+    this._postureCur.roll = lerp(this._postureCur.roll, tgtRoll, 1.0 - Math.exp(-posRate * dt));
+    this._postureCur.nodY = lerp(this._postureCur.nodY, tgtNodY, 1.0 - Math.exp(-10.0 * dt));
 
     this._headCur.roll = this._postureCur.roll;
     this._headCur.pitch = this._postureCur.nodY * 0.008;
@@ -1225,9 +1288,12 @@ export class AvatarController {
     if (this._upperAction) {
       ovIdx = this._upperAction.tileIdx;
       ovW = this._evalEnvelope(this._upperAction);
-    } else if (this.director?.gazeKey && this.director.gazeWeight > 0.02) {
+    } else if (this.director?.gazeKey && this.director.gazeWeight > 0.015) {
       ovIdx = this._upperIdx(this.director.gazeKey);
-      ovW = this.director.gazeWeight * 0.72;
+      ovW = this.director.gazeWeight;
+    } else if (this.director?.microGazeKey && this.director.microGazeWeight > 0.01) {
+      ovIdx = this._upperIdx(this.director.microGazeKey);
+      ovW = this.director.microGazeWeight;
     }
 
     // Lock overlay blinks to real video blinks so eyelids NEVER ghost!
