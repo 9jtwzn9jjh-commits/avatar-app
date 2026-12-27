@@ -1,8 +1,9 @@
 /**
- * Russian text-to-viseme mapping & real-time audio-aligned lip-sync driver.
- * Emphasizes distinct vowel/consonant mouth shapes, crisp full lip closure on м/п/б,
- * audio-envelope alignment (stripping leading/trailing TTS silence), and synchronized
- * emotion + action cues.
+ * Russian text-to-viseme mapping & real-time audio-aligned lip-sync driver (v2.3).
+ * - Crisp single-mouth phoneme transitions (zero translucent double-mouth alpha ghosting)
+ * - Clean rest closure during audio silences and pauses
+ * - Distinct vowel/consonant mouth shapes, crisp full lip closure on м/п/б, visible teeth on ф/в
+ * - Audio-envelope alignment (stripping leading/trailing TTS silence) and synchronized emotion/action cues
  */
 
 export const CYR_TO_VISEME = {
@@ -39,9 +40,9 @@ const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
 
 function charDurationUnit(ch, viseme) {
   if (viseme) {
-    // Give bilabials (м/п/б) enough hold so lip closure is clearly visible on screen
+    // Give bilabials (м/п/б) and labiodentals (ф/в) enough hold to read crisply on screen
     if (viseme === "PBM") return 1.15;
-    if (viseme === "FV") return 0.92;
+    if (viseme === "FV") return 0.96;
     if (VOWELS.has(viseme)) return 1.38;
     if (viseme === "SHZH" || viseme === "SZC") return 0.98;
     if (viseme === "R") return 0.78;
@@ -124,6 +125,7 @@ export class VisemePlayer {
     this._rafId = null;
     this._safetyTimer = null;
     this._onComplete = null;
+    this._onStop = null;
     this._onEmotionCue = null;
     this._emotionCues = [];
     this._lastCueIndex = -1;
@@ -136,12 +138,13 @@ export class VisemePlayer {
     return this._playing;
   }
 
-  start(text, { rate = 1.0, emotionCues = [], onEmotionCue = null, onComplete = null } = {}) {
+  start(text, { rate = 1.0, emotionCues = [], onEmotionCue = null, onComplete = null, onStop = null } = {}) {
     this.stop();
     this._timeline = buildVisemeTimeline(text, rate);
     this._emotionCues = emotionCues;
     this._onEmotionCue = onEmotionCue;
     this._onComplete = onComplete;
+    this._onStop = onStop;
     this._lastCueIndex = -1;
     this._hasBoundarySync = false;
     this._timeOffsetSec = 0;
@@ -155,8 +158,10 @@ export class VisemePlayer {
       this._applyAtTime(elapsed, null);
 
       if (!this._externalEndControlled && elapsed >= this._timeline.totalDuration) {
+        const done = this._onComplete;
+        this._onStop = null;
         this.stop();
-        if (this._onComplete) this._onComplete();
+        if (done) done();
         return;
       }
       this._rafId = requestAnimationFrame(tick);
@@ -174,13 +179,14 @@ export class VisemePlayer {
     text,
     audioEl,
     getAudioLevel,
-    { emotionCues = [], onEmotionCue = null, onComplete = null, audioWindow = null } = {}
+    { emotionCues = [], onEmotionCue = null, onComplete = null, onStop = null, audioWindow = null } = {}
   ) {
     this.stop();
     this._timeline = buildVisemeTimeline(text, 1.0);
     this._emotionCues = emotionCues;
     this._onEmotionCue = onEmotionCue;
     this._onComplete = onComplete;
+    this._onStop = onStop;
     this._lastCueIndex = -1;
     this._playing = true;
     this._externalEndControlled = true;
@@ -198,16 +204,26 @@ export class VisemePlayer {
         audioWindow && Number.isFinite(audioWindow.endSec) && audioWindow.endSec > winStart + 0.08
           ? Math.min(dur, audioWindow.endSec)
           : dur;
-      const activeSpan = Math.max(0.12, winEnd - winStart);
-      const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
-      const mappedT = progress * this._timeline.totalDuration;
 
       const level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
-      this._applyAtTime(mappedT, level);
+
+      // Before audio speech starts or after audio speech ends -> cleanly rest
+      if (curTime < winStart - 0.03 || curTime > winEnd + 0.04) {
+        this._lastWeights = { rest: 1.0 };
+        this.avatar._visemeSpeed = 32.0;
+        this.avatar.setViseme("rest", 1.0);
+      } else {
+        const activeSpan = Math.max(0.12, winEnd - winStart);
+        const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
+        const mappedT = progress * this._timeline.totalDuration;
+        this._applyAtTime(mappedT, level);
+      }
 
       if (audioEl && audioEl.ended) {
+        const done = this._onComplete;
+        this._onStop = null;
         this.stop();
-        if (this._onComplete) this._onComplete();
+        if (done) done();
         return;
       }
       this._rafId = requestAnimationFrame(tick);
@@ -224,8 +240,10 @@ export class VisemePlayer {
       const maxMs = Math.max(12000, Math.round((this._timeline.totalDuration * 2.2 + 5) * 1000));
       this._safetyTimer = setTimeout(() => {
         if (this._playing) {
+          const done = this._onComplete;
+          this._onStop = null;
           this.stop();
-          this._onComplete?.();
+          done?.();
         }
       }, maxMs);
     }
@@ -276,54 +294,56 @@ export class VisemePlayer {
     const weights = {};
     const hasAudio = typeof audioLevel === "number" && Number.isFinite(audioLevel);
 
-    // Stronger contrast: quiet pauses relax the mouth, loud syllables articulate distinctly
+    // Silence/pause in actual audio -> cleanly close mouth to natural rest
+    if (hasAudio && audioLevel < 0.032) {
+      weights.rest = 1.0;
+      this.avatar._visemeSpeed = 30.0;
+      this._lastWeights = weights;
+      this.avatar.setVisemeWeights(weights);
+      return;
+    }
+
     const energyScale = hasAudio
-      ? audioLevel < 0.03
-        ? 0.08
-        : Math.min(1.28, 0.72 + audioLevel * 0.75)
-      : 1.12;
+      ? Math.min(1.18, 0.72 + audioLevel * 0.68)
+      : 1.0;
 
-    if (cur.viseme === "PBM") {
-      // Crisp, unmistakable bilabial closure on м/п/б even during loud speech
-      const env = Math.sin(Math.min(1, localU * 1.1) * Math.PI);
-      weights.PBM = Math.max(0.88, Math.min(1.0, 0.92 + 0.08 * env));
-    } else if (cur.viseme === "FV") {
-      weights.FV = Math.min(1.0, 0.98 * Math.max(0.7, energyScale));
-    } else if (cur.viseme !== "rest") {
-      const baseGain = VOWELS.has(cur.viseme) ? 1.02 : 0.88;
-      const baseW = Math.min(1.15, baseGain * energyScale);
+    // Single-mouth crisp articulation: never overlap two different open vowels (prevents double-mouth ghosting!)
+    // Use tight early handoff (localU > 0.80) so mouth snaps crisply into the next phoneme.
+    const activeVis =
+      next && next.viseme !== cur.viseme && localU > 0.80
+        ? next.viseme
+        : cur.viseme;
 
-      if (next && next.viseme !== cur.viseme && localU > 0.66) {
-        const blend = (localU - 0.66) / 0.34;
-        if (next.viseme === "PBM") {
-          weights[cur.viseme] = baseW * (1 - blend * 0.92);
-          weights.PBM = Math.min(1.0, blend * 0.95);
-        } else if (next.viseme === "rest") {
-          weights[cur.viseme] = baseW * (1 - blend * 0.72);
-        } else {
-          weights[cur.viseme] = baseW * (1 - blend * 0.42);
-          weights[next.viseme] = (weights[next.viseme] || 0) + 0.78 * energyScale * blend * 0.45;
-        }
-      } else {
-        weights[cur.viseme] = baseW;
-      }
-    } else if (hasAudio && audioLevel > 0.16) {
-      // Spoken audio still audible during punctuation slot -> subtle open vowel
-      weights.A = Math.min(0.42, audioLevel * 0.48);
+    if (activeVis === "PBM") {
+      weights.PBM = 1.0;
+    } else if (activeVis === "FV") {
+      weights.FV = Math.min(1.0, 0.96 * Math.max(0.75, energyScale));
+    } else if (activeVis !== "rest") {
+      // Smooth opening/closing envelope on vowels so A/O pass naturally through their _50 intermediate
+      const env = localU < 0.16 ? 0.55 + 0.45 * (localU / 0.16) : localU > 0.84 ? 0.62 : 1.0;
+      const baseGain = VOWELS.has(activeVis) ? 0.96 : 0.88;
+      weights[activeVis] = Math.min(1.0, baseGain * energyScale * env);
+    } else if (hasAudio && audioLevel > 0.22) {
+      // Audible tail during short punctuation slot -> gentle half-open vowel
+      weights.TDNL = Math.min(0.45, audioLevel * 0.55);
+    } else {
+      weights.rest = 1.0;
     }
 
     if (weights.PBM > 0.35 || (this._lastWeights.PBM || 0) > 0.35) {
-      this.avatar._visemeSpeed = 44.0;
+      this.avatar._visemeSpeed = 48.0;
     } else {
-      this.avatar._visemeSpeed = 28.0;
+      this.avatar._visemeSpeed = 36.0;
     }
     this._lastWeights = weights;
     this.avatar.setVisemeWeights(weights);
   }
 
   stop() {
+    const onStop = this._onStop;
     this._playing = false;
     this._externalEndControlled = false;
+    this._onStop = null;
     clearTimeout(this._safetyTimer);
     this._safetyTimer = null;
     if (this._rafId !== null) {
@@ -332,8 +352,11 @@ export class VisemePlayer {
     }
     this._lastWeights = {};
     if (this.avatar) {
-      this.avatar._visemeSpeed = 18.0;
-      this.avatar.setViseme("rest", 0);
+      this.avatar._visemeSpeed = 24.0;
+      this.avatar.setViseme("rest", 1.0);
+    }
+    if (onStop) {
+      try { onStop(); } catch {}
     }
   }
 }

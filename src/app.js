@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227f";
-import { VisemePlayer } from "./visemes.js?v=20261227f";
+import { AvatarController } from "./avatar.js?v=20261227g";
+import { VisemePlayer } from "./visemes.js?v=20261227g";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227f";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227f";
+} from "./expressions.js?v=20261227g";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227g";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,7 +20,7 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227f";
+} from "./llm.js?v=20261227g";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/jess";
@@ -114,6 +114,7 @@ const conversation = [];
 let avatar = null;
 let visemePlayer = null;
 let callActive = false;
+let callStarting = false;
 let callState = "idle"; // 'idle' | 'listening' | 'thinking' | 'speaking'
 let micMuted = false;
 let userRecording = false;
@@ -528,6 +529,7 @@ async function speakSingleSentence(parsed, myToken) {
         emotionCues: cues,
         onEmotionCue: applyEmotionAndActionCue,
         onComplete: resolve,
+        onStop: resolve,
       });
     });
     return;
@@ -772,11 +774,13 @@ async function runAssistantTurn(userText, { existingToken = null } = {}) {
 }
 
 async function startCall() {
+  if (callActive || callStarting) return;
   if (!hasActiveKey()) {
     speech.unlock();
     openNoKeyModal();
     return;
   }
+  callStarting = true;
 
   const sttMode = providerSupportsStt(settings.provider, settings.customBaseUrl) ? "stt" : "browser";
 
@@ -798,7 +802,18 @@ async function startCall() {
   setCallState("listening");
   showCaption("", "");
 
-  const started = await callMic.start(sttMode);
+  let started = false;
+  try {
+    started = await callMic.start(sttMode);
+  } finally {
+    callStarting = false;
+  }
+  if (!callActive) {
+    // User ended call while microphone permission dialog was pending -> release stream cleanly
+    callMic.stop();
+    speech.setCallMode(false);
+    return;
+  }
   if (!started) {
     callActive = false;
     speech.setCallMode(false);

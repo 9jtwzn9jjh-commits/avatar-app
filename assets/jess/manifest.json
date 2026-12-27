@@ -1,5 +1,5 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "width": 768,
   "height": 1024,
   "neutral": "frames/neutral.webp",
@@ -41,30 +41,30 @@
     },
     "emo:irony": {
       "mouth": {
-        "cx": 401.55,
-        "cy": 507.24,
-        "w": 157.22,
-        "angle": -0.03612
+        "cx": 400.99,
+        "cy": 502.21,
+        "w": 166.26,
+        "angle": -0.02814
       },
       "eyes": {
-        "cx": 396.04,
-        "cy": 353.51,
-        "w": 223.95,
-        "angle": -0.0329
+        "cx": 397.04,
+        "cy": 352.5,
+        "w": 224.69,
+        "angle": -0.02997
       }
     },
     "emo:irony_50": {
       "mouth": {
-        "cx": 402.49,
-        "cy": 511.65,
-        "w": 152.98,
-        "angle": -0.02726
+        "cx": 402.43,
+        "cy": 509.06,
+        "w": 158.07,
+        "angle": -0.02655
       },
       "eyes": {
-        "cx": 395.48,
-        "cy": 353.65,
-        "w": 222.51,
-        "angle": -0.03548
+        "cx": 396.05,
+        "cy": 353.52,
+        "w": 223.3,
+        "angle": -0.0312
       }
     },
     "emo:laughter": {
@@ -125,30 +125,30 @@
     },
     "emo:empathy": {
       "mouth": {
-        "cx": 402.3,
-        "cy": 511.91,
-        "w": 152.36,
-        "angle": -0.01797
+        "cx": 402.04,
+        "cy": 507.97,
+        "w": 157.11,
+        "angle": -0.02453
       },
       "eyes": {
-        "cx": 395.51,
-        "cy": 353.24,
-        "w": 223.23,
-        "angle": -0.04275
+        "cx": 395.66,
+        "cy": 353.84,
+        "w": 221.72,
+        "angle": -0.04628
       }
     },
     "emo:empathy_50": {
       "mouth": {
-        "cx": 402.16,
-        "cy": 513.75,
-        "w": 149.17,
-        "angle": -0.01628
+        "cx": 402.12,
+        "cy": 511.68,
+        "w": 153.88,
+        "angle": -0.01719
       },
       "eyes": {
-        "cx": 394.69,
-        "cy": 353.3,
-        "w": 223.78,
-        "angle": -0.04128
+        "cx": 395.21,
+        "cy": 353.4,
+        "w": 223.13,
+        "angle": -0.04012
       }
     },
     "emo:surprise": {
@@ -279,16 +279,16 @@
     },
     "act:brow.concern": {
       "mouth": {
-        "cx": 408.99,
-        "cy": 530.19,
-        "w": 142.21,
-        "angle": -0.08771
+        "cx": 408.04,
+        "cy": 536.41,
+        "w": 134.11,
+        "angle": -0.10276
       },
       "eyes": {
-        "cx": 395.47,
-        "cy": 350.65,
-        "w": 222.54,
-        "angle": -0.05991
+        "cx": 395.03,
+        "cy": 348.66,
+        "w": 221.35,
+        "angle": -0.05843
       }
     },
     "act:brow.puzzle": {
@@ -545,44 +545,44 @@
     },
     "act:mouth.tuck": {
       "mouth": {
-        "cx": 404.76,
-        "cy": 522.76,
-        "w": 127.62,
-        "angle": -0.02078
+        "cx": 407.65,
+        "cy": 524.82,
+        "w": 128.8,
+        "angle": -0.0661
       },
       "eyes": {
-        "cx": 397.11,
-        "cy": 349.09,
-        "w": 225.4,
-        "angle": -0.0482
+        "cx": 396.72,
+        "cy": 348.62,
+        "w": 225.43,
+        "angle": -0.05138
       }
     },
     "act:mouth.doubt": {
       "mouth": {
-        "cx": 411.2,
-        "cy": 527.13,
-        "w": 131.26,
-        "angle": -0.11008
+        "cx": 410.0,
+        "cy": 532.88,
+        "w": 128.68,
+        "angle": -0.12919
       },
       "eyes": {
-        "cx": 396.37,
-        "cy": 350.84,
-        "w": 226.29,
-        "angle": -0.04631
+        "cx": 396.69,
+        "cy": 350.46,
+        "w": 225.61,
+        "angle": -0.0429
       }
     },
     "act:mouth.doubt:alt": {
       "mouth": {
-        "cx": 401.58,
-        "cy": 527.52,
-        "w": 132.55,
-        "angle": -0.01568
+        "cx": 399.38,
+        "cy": 532.43,
+        "w": 127.3,
+        "angle": 0.00844
       },
       "eyes": {
-        "cx": 395.79,
-        "cy": 352.13,
-        "w": 219.17,
-        "angle": -0.04538
+        "cx": 395.67,
+        "cy": 351.6,
+        "w": 220.94,
+        "angle": -0.05009
       }
     },
     "act:mouth.regret": {
@@ -657,16 +657,16 @@
     },
     "act:mouth.tense": {
       "mouth": {
-        "cx": 401.25,
-        "cy": 524.02,
-        "w": 140.71,
-        "angle": -0.01103
+        "cx": 407.16,
+        "cy": 537.64,
+        "w": 116.38,
+        "angle": -0.05485
       },
       "eyes": {
-        "cx": 394.23,
-        "cy": 350.22,
-        "w": 217.56,
-        "angle": -0.04005
+        "cx": 396.28,
+        "cy": 350.6,
+        "w": 223.21,
+        "angle": -0.05281
       }
     },
     "act:mouth.shift": {
@@ -685,58 +685,58 @@
     },
     "act:nose.wrinkle": {
       "mouth": {
-        "cx": 404.5,
-        "cy": 520.72,
-        "w": 150.01,
-        "angle": -0.02057
+        "cx": 404.54,
+        "cy": 521.76,
+        "w": 151.9,
+        "angle": -0.02014
       },
       "eyes": {
-        "cx": 395.68,
-        "cy": 356.33,
-        "w": 220.07,
-        "angle": -0.06177
+        "cx": 395.06,
+        "cy": 356.79,
+        "w": 216.46,
+        "angle": -0.05804
       }
     },
     "act:nose.wrinkle_50": {
       "mouth": {
-        "cx": 403.62,
-        "cy": 518.55,
-        "w": 150.51,
-        "angle": -0.02626
+        "cx": 403.05,
+        "cy": 519.43,
+        "w": 152.52,
+        "angle": -0.02347
       },
       "eyes": {
-        "cx": 394.85,
-        "cy": 353.71,
-        "w": 217.61,
-        "angle": -0.04972
+        "cx": 394.75,
+        "cy": 354.63,
+        "w": 217.66,
+        "angle": -0.04207
       }
     },
     "act:nose.sceptical": {
       "mouth": {
-        "cx": 406.34,
-        "cy": 524.12,
-        "w": 155.26,
-        "angle": -0.11156
+        "cx": 406.75,
+        "cy": 522.57,
+        "w": 160.45,
+        "angle": -0.05668
       },
       "eyes": {
-        "cx": 395.67,
-        "cy": 351.74,
-        "w": 221.46,
-        "angle": -0.05238
+        "cx": 397.02,
+        "cy": 350.87,
+        "w": 221.82,
+        "angle": -0.04499
       }
     },
     "act:nose.sceptical:alt": {
       "mouth": {
-        "cx": 402.19,
-        "cy": 525.17,
-        "w": 150.13,
-        "angle": 0.03096
+        "cx": 403.96,
+        "cy": 531.81,
+        "w": 150.97,
+        "angle": 0.00222
       },
       "eyes": {
-        "cx": 395.22,
-        "cy": 352.87,
-        "w": 219.01,
-        "angle": -0.04993
+        "cx": 394.83,
+        "cy": 352.27,
+        "w": 220.5,
+        "angle": -0.05822
       }
     },
     "act:jaw.drop": {
@@ -839,16 +839,16 @@
     },
     "act:gaze.micro": {
       "mouth": {
-        "cx": 401.92,
-        "cy": 513.74,
-        "w": 151.37,
-        "angle": -0.02738
+        "cx": 402.03,
+        "cy": 513.12,
+        "w": 153.01,
+        "angle": -0.02547
       },
       "eyes": {
-        "cx": 391.45,
-        "cy": 351.92,
-        "w": 226.95,
-        "angle": -0.03121
+        "cx": 389.33,
+        "cy": 350.81,
+        "w": 234.82,
+        "angle": -0.02798
       }
     },
     "act:gaze.aside": {
@@ -1035,44 +1035,44 @@
     },
     "act:gaze.up": {
       "mouth": {
-        "cx": 403.39,
-        "cy": 512.57,
-        "w": 154.75,
-        "angle": -0.03172
+        "cx": 402.96,
+        "cy": 511.93,
+        "w": 154.36,
+        "angle": -0.02881
       },
       "eyes": {
-        "cx": 394.79,
-        "cy": 347.43,
-        "w": 229.17,
-        "angle": -0.03004
+        "cx": 394.73,
+        "cy": 344.48,
+        "w": 229.85,
+        "angle": -0.03455
       }
     },
     "act:gaze.up_50": {
       "mouth": {
-        "cx": 402.98,
-        "cy": 513.2,
-        "w": 152.13,
-        "angle": -0.02099
+        "cx": 402.72,
+        "cy": 512.82,
+        "w": 152.72,
+        "angle": -0.01796
       },
       "eyes": {
-        "cx": 395.73,
-        "cy": 350.19,
-        "w": 223.84,
-        "angle": -0.03679
+        "cx": 395.96,
+        "cy": 346.2,
+        "w": 226.2,
+        "angle": -0.03866
       }
     },
     "act:gaze.check": {
       "mouth": {
-        "cx": 402.72,
-        "cy": 513.33,
-        "w": 154.69,
-        "angle": -0.02334
+        "cx": 402.77,
+        "cy": 512.88,
+        "w": 154.85,
+        "angle": -0.02623
       },
       "eyes": {
-        "cx": 402.85,
-        "cy": 354.24,
-        "w": 223.71,
-        "angle": -0.03414
+        "cx": 403.78,
+        "cy": 355.26,
+        "w": 222.37,
+        "angle": -0.03553
       }
     },
     "act:gaze.return": {
@@ -1446,7 +1446,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.55,
-      "frame": "frames/act_01_brow_flash.webp"
+      "frame": "actions/act_01_brow_flash.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "brow.arch": {
       "num": 2,
@@ -1456,10 +1458,12 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.1,
-      "frame": "frames/act_02_brow_arch.webp",
-      "frameMid": "frames/act_02_brow_arch_50.webp",
-      "frameAlt": "frames/act_02_brow_arch_alt.webp",
-      "frameAltMid": "frames/act_02_brow_arch_alt_50.webp"
+      "frame": "actions/act_02_brow_arch.webp",
+      "frameMid": "actions/act_02_brow_arch_50.webp",
+      "frameAlt": "actions/act_02_brow_arch_alt.webp",
+      "frameAltMid": "actions/act_02_brow_arch_alt_50.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "brow.knit": {
       "num": 3,
@@ -1469,8 +1473,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.35,
-      "frame": "frames/act_03_brow_knit.webp",
-      "frameMid": "frames/act_03_brow_knit_50.webp"
+      "frame": "actions/act_03_brow_knit.webp",
+      "frameMid": "actions/act_03_brow_knit_50.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "brow.concern": {
       "num": 4,
@@ -1480,7 +1486,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.35,
-      "frame": "frames/act_04_brow_concern.webp"
+      "frame": "actions/act_04_brow_concern.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "brow.puzzle": {
       "num": 5,
@@ -1490,10 +1498,12 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.2,
-      "frame": "frames/act_05_brow_puzzle.webp",
-      "frameMid": "frames/act_05_brow_puzzle_50.webp",
-      "frameAlt": "frames/act_05_brow_puzzle_alt.webp",
-      "frameAltMid": "frames/act_05_brow_puzzle_alt_50.webp"
+      "frame": "actions/act_05_brow_puzzle.webp",
+      "frameMid": "actions/act_05_brow_puzzle_50.webp",
+      "frameAlt": "actions/act_05_brow_puzzle_alt.webp",
+      "frameAltMid": "actions/act_05_brow_puzzle_alt_50.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "eyes.open": {
       "num": 6,
@@ -1503,8 +1513,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.95,
-      "frame": "frames/act_06_eyes_open.webp",
-      "frameMid": "frames/act_06_eyes_open_50.webp"
+      "frame": "actions/act_06_eyes_open.webp",
+      "frameMid": "actions/act_06_eyes_open_50.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "eyes.inspect": {
       "num": 7,
@@ -1514,7 +1526,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_07_eyes_inspect.webp"
+      "frame": "actions/act_07_eyes_inspect.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "eyes.soft": {
       "num": 8,
@@ -1524,7 +1538,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.3,
-      "frame": "frames/act_08_eyes_soft.webp"
+      "frame": "actions/act_08_eyes_soft.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "eyes.wry": {
       "num": 9,
@@ -1534,8 +1550,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_09_eyes_wry.webp",
-      "frameAlt": "frames/act_09_eyes_wry_alt.webp"
+      "frame": "actions/act_09_eyes_wry.webp",
+      "frameAlt": "actions/act_09_eyes_wry_alt.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "smile.genuine": {
       "num": 10,
@@ -1545,8 +1563,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.4,
-      "frame": "frames/act_10_smile_genuine.webp",
-      "frameMid": "frames/act_10_smile_genuine_50.webp"
+      "frame": "actions/act_10_smile_genuine.webp",
+      "frameMid": "actions/act_10_smile_genuine_50.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "smile.polite": {
       "num": 11,
@@ -1556,7 +1576,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.2,
-      "frame": "frames/act_11_smile_polite.webp"
+      "frame": "actions/act_11_smile_polite.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "smile.corner": {
       "num": 12,
@@ -1566,8 +1588,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.2,
-      "frame": "frames/act_12_smile_corner.webp",
-      "frameAlt": "frames/act_12_smile_corner_alt.webp"
+      "frame": "actions/act_12_smile_corner.webp",
+      "frameAlt": "actions/act_12_smile_corner_alt.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.suppress": {
       "num": 13,
@@ -1577,7 +1601,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.25,
-      "frame": "frames/act_13_mouth_suppress.webp"
+      "frame": "actions/act_13_mouth_suppress.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.resolve": {
       "num": 14,
@@ -1587,7 +1613,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.1,
-      "frame": "frames/act_14_mouth_resolve.webp"
+      "frame": "actions/act_14_mouth_resolve.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.ponder": {
       "num": 15,
@@ -1597,7 +1625,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.3,
-      "frame": "frames/act_15_mouth_ponder.webp"
+      "frame": "actions/act_15_mouth_ponder.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.tuck": {
       "num": 16,
@@ -1607,7 +1637,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.15,
-      "frame": "frames/act_16_mouth_tuck.webp"
+      "frame": "actions/act_16_mouth_tuck.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.doubt": {
       "num": 17,
@@ -1617,8 +1649,10 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.2,
-      "frame": "frames/act_17_mouth_doubt.webp",
-      "frameAlt": "frames/act_17_mouth_doubt_alt.webp"
+      "frame": "actions/act_17_mouth_doubt.webp",
+      "frameAlt": "actions/act_17_mouth_doubt_alt.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.regret": {
       "num": 18,
@@ -1628,7 +1662,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.35,
-      "frame": "frames/act_18_mouth_regret.webp"
+      "frame": "actions/act_18_mouth_regret.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.inhale": {
       "num": 19,
@@ -1638,8 +1674,10 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 0.8,
-      "frame": "frames/act_19_mouth_inhale.webp",
-      "frameMid": "frames/act_19_mouth_inhale_50.webp"
+      "frame": "actions/act_19_mouth_inhale.webp",
+      "frameMid": "actions/act_19_mouth_inhale_50.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.exhale": {
       "num": 20,
@@ -1649,8 +1687,10 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.05,
-      "frame": "frames/act_20_mouth_exhale.webp",
-      "frameMid": "frames/act_20_mouth_exhale_50.webp"
+      "frame": "actions/act_20_mouth_exhale.webp",
+      "frameMid": "actions/act_20_mouth_exhale_50.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.tense": {
       "num": 21,
@@ -1660,7 +1700,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.1,
-      "frame": "frames/act_21_mouth_tense.webp"
+      "frame": "actions/act_21_mouth_tense.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "mouth.shift": {
       "num": 22,
@@ -1670,7 +1712,9 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.15,
-      "frame": "frames/act_22_mouth_shift.webp"
+      "frame": "actions/act_22_mouth_shift.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "nose.wrinkle": {
       "num": 23,
@@ -1680,8 +1724,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.05,
-      "frame": "frames/act_23_nose_wrinkle.webp",
-      "frameMid": "frames/act_23_nose_wrinkle_50.webp"
+      "frame": "actions/act_23_nose_wrinkle.webp",
+      "frameMid": "actions/act_23_nose_wrinkle_50.webp",
+      "region": "mid",
+      "regionBox": "mid"
     },
     "nose.sceptical": {
       "num": 24,
@@ -1691,8 +1737,10 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.15,
-      "frame": "frames/act_24_nose_sceptical.webp",
-      "frameAlt": "frames/act_24_nose_sceptical_alt.webp"
+      "frame": "actions/act_24_nose_sceptical.webp",
+      "frameAlt": "actions/act_24_nose_sceptical_alt.webp",
+      "region": "mid",
+      "regionBox": "mid"
     },
     "jaw.drop": {
       "num": 25,
@@ -1702,8 +1750,10 @@
       "inSpeech": false,
       "outOfSpeechOnly": true,
       "duration": 1.1,
-      "frame": "frames/act_25_jaw_drop.webp",
-      "frameMid": "frames/act_25_jaw_drop_50.webp"
+      "frame": "actions/act_25_jaw_drop.webp",
+      "frameMid": "actions/act_25_jaw_drop_50.webp",
+      "region": "lower",
+      "regionBox": "lower"
     },
     "blink": {
       "num": 26,
@@ -1713,7 +1763,9 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.22,
-      "frame": "frames/act_26_blink.webp"
+      "frame": "actions/act_26_blink.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "wink": {
       "num": 27,
@@ -1723,10 +1775,12 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.75,
-      "frame": "frames/act_27_wink.webp",
-      "frameMid": "frames/act_27_wink_50.webp",
-      "frameAlt": "frames/act_27_wink_alt.webp",
-      "frameAltMid": "frames/act_27_wink_alt_50.webp"
+      "frame": "actions/act_27_wink.webp",
+      "frameMid": "actions/act_27_wink_50.webp",
+      "frameAlt": "actions/act_27_wink_alt.webp",
+      "frameAltMid": "actions/act_27_wink_alt_50.webp",
+      "region": "upper",
+      "regionBox": "upper"
     },
     "gaze.micro": {
       "num": 28,
@@ -1736,7 +1790,11 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.9,
-      "frame": "frames/act_28_gaze_micro.webp"
+      "frame": "actions/act_28_gaze_micro.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_right",
+      "gazePatchStrength": 0.6,
+      "regionBox": "upper"
     },
     "gaze.aside": {
       "num": 29,
@@ -1746,10 +1804,14 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.05,
-      "frame": "frames/act_29_gaze_aside.webp",
-      "frameMid": "frames/act_29_gaze_aside_50.webp",
-      "frameAlt": "frames/act_29_gaze_aside_alt.webp",
-      "frameAltMid": "frames/act_29_gaze_aside_alt_50.webp"
+      "frame": "actions/act_29_gaze_aside.webp",
+      "frameMid": "actions/act_29_gaze_aside_50.webp",
+      "frameAlt": "actions/act_29_gaze_aside_alt.webp",
+      "frameAltMid": "actions/act_29_gaze_aside_alt_50.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_right",
+      "gazePatchStrength": 1.0,
+      "regionBox": "upper"
     },
     "gaze.notes": {
       "num": 30,
@@ -1759,10 +1821,14 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.15,
-      "frame": "frames/act_30_gaze_notes.webp",
-      "frameMid": "frames/act_30_gaze_notes_50.webp",
-      "frameAlt": "frames/act_30_gaze_notes_alt.webp",
-      "frameAltMid": "frames/act_30_gaze_notes_alt_50.webp"
+      "frame": "actions/act_30_gaze_notes.webp",
+      "frameMid": "actions/act_30_gaze_notes_50.webp",
+      "frameAlt": "actions/act_30_gaze_notes_alt.webp",
+      "frameAltMid": "actions/act_30_gaze_notes_alt_50.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_down",
+      "gazePatchStrength": 1.0,
+      "regionBox": "upper"
     },
     "gaze.recall": {
       "num": 31,
@@ -1772,10 +1838,14 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_31_gaze_recall.webp",
-      "frameMid": "frames/act_31_gaze_recall_50.webp",
-      "frameAlt": "frames/act_31_gaze_recall_alt.webp",
-      "frameAltMid": "frames/act_31_gaze_recall_alt_50.webp"
+      "frame": "actions/act_31_gaze_recall.webp",
+      "frameMid": "actions/act_31_gaze_recall_50.webp",
+      "frameAlt": "actions/act_31_gaze_recall_alt.webp",
+      "frameAltMid": "actions/act_31_gaze_recall_alt_50.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_up_right",
+      "gazePatchStrength": 1.0,
+      "regionBox": "upper"
     },
     "gaze.lower": {
       "num": 32,
@@ -1785,7 +1855,11 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.05,
-      "frame": "frames/act_32_gaze_lower.webp"
+      "frame": "actions/act_32_gaze_lower.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_down",
+      "gazePatchStrength": 0.88,
+      "regionBox": "upper"
     },
     "gaze.up": {
       "num": 33,
@@ -1795,8 +1869,12 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.15,
-      "frame": "frames/act_33_gaze_up.webp",
-      "frameMid": "frames/act_33_gaze_up_50.webp"
+      "frame": "actions/act_33_gaze_up.webp",
+      "frameMid": "actions/act_33_gaze_up_50.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_up",
+      "gazePatchStrength": 1.0,
+      "regionBox": "upper"
     },
     "gaze.check": {
       "num": 34,
@@ -1806,7 +1884,11 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.65,
-      "frame": "frames/act_34_gaze_check.webp"
+      "frame": "actions/act_34_gaze_check.webp",
+      "region": "gaze",
+      "gazePatchKey": "gaze_left",
+      "gazePatchStrength": 1.0,
+      "regionBox": "upper"
     },
     "gaze.return": {
       "num": 35,
@@ -1816,7 +1898,11 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.45,
-      "frame": "frames/act_35_gaze_return.webp"
+      "frame": "actions/act_35_gaze_return.webp",
+      "region": "gaze",
+      "gazePatchKey": null,
+      "gazePatchStrength": 0.0,
+      "regionBox": "upper"
     },
     "head.nod": {
       "num": 36,
@@ -1826,7 +1912,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.62,
-      "frame": "frames/act_36_head_nod.webp"
+      "region": "motion"
     },
     "head.confirm": {
       "num": 37,
@@ -1836,7 +1922,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.95,
-      "frame": "frames/act_37_head_confirm.webp"
+      "region": "motion"
     },
     "head.no": {
       "num": 38,
@@ -1846,7 +1932,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.9,
-      "frame": "frames/act_38_head_no.webp"
+      "region": "motion"
     },
     "head.tilt": {
       "num": 39,
@@ -1856,8 +1942,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_39_head_tilt.webp",
-      "frameAlt": "frames/act_39_head_tilt_alt.webp"
+      "region": "motion"
     },
     "head.turn": {
       "num": 40,
@@ -1867,8 +1952,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.15,
-      "frame": "frames/act_40_head_turn.webp",
-      "frameAlt": "frames/act_40_head_turn_alt.webp"
+      "region": "motion"
     },
     "head.lift": {
       "num": 41,
@@ -1878,7 +1962,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.9,
-      "frame": "frames/act_41_head_lift.webp"
+      "region": "motion"
     },
     "head.recoil": {
       "num": 42,
@@ -1888,7 +1972,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.85,
-      "frame": "frames/act_42_head_recoil.webp"
+      "region": "motion"
     },
     "head.bow": {
       "num": 43,
@@ -1898,7 +1982,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.2,
-      "frame": "frames/act_43_head_bow.webp"
+      "region": "motion"
     },
     "head.punctuate": {
       "num": 44,
@@ -1908,7 +1992,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 0.5,
-      "frame": "frames/act_44_head_punctuate.webp"
+      "region": "motion"
     },
     "head.weigh": {
       "num": 45,
@@ -1918,7 +2002,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.4,
-      "frame": "frames/act_45_head_weigh.webp"
+      "region": "motion"
     },
     "torso.engage": {
       "num": 46,
@@ -1928,7 +2012,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.35,
-      "frame": "frames/act_46_torso_engage.webp"
+      "region": "motion"
     },
     "torso.settle": {
       "num": 47,
@@ -1938,7 +2022,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.4,
-      "frame": "frames/act_47_torso_settle.webp"
+      "region": "motion"
     },
     "torso.shift": {
       "num": 48,
@@ -1948,8 +2032,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_48_torso_shift.webp",
-      "frameAlt": "frames/act_48_torso_shift_alt.webp"
+      "region": "motion"
     },
     "torso.address": {
       "num": 49,
@@ -1959,8 +2042,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.25,
-      "frame": "frames/act_49_torso_address.webp",
-      "frameAlt": "frames/act_49_torso_address_alt.webp"
+      "region": "motion"
     },
     "shoulder.shrug": {
       "num": 50,
@@ -1970,7 +2052,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.15,
-      "frame": "frames/act_50_shoulder_shrug.webp"
+      "region": "motion"
     },
     "shoulder.one": {
       "num": 51,
@@ -1980,8 +2062,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.2,
-      "frame": "frames/act_51_shoulder_one.webp",
-      "frameAlt": "frames/act_51_shoulder_one_alt.webp"
+      "region": "motion"
     },
     "shoulder.breathe": {
       "num": 52,
@@ -1991,7 +2072,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 2.2,
-      "frame": "frames/act_52_shoulder_breathe.webp"
+      "region": "motion"
     },
     "shoulder.guard": {
       "num": 53,
@@ -2001,7 +2082,7 @@
       "inSpeech": true,
       "outOfSpeechOnly": false,
       "duration": 1.35,
-      "frame": "frames/act_53_shoulder_guard.webp"
+      "region": "motion"
     }
   },
   "visemeBox": {
@@ -2042,7 +2123,9 @@
       "SZC": "visemes/neutral_SZC.webp",
       "TDNL": "visemes/neutral_TDNL.webp",
       "R": "visemes/neutral_R.webp",
-      "KGH": "visemes/neutral_KGH.webp"
+      "KGH": "visemes/neutral_KGH.webp",
+      "A_50": "visemes/neutral_A_50.webp",
+      "O_50": "visemes/neutral_O_50.webp"
     },
     "warm": {
       "rest": "visemes/warm_rest.webp",
@@ -2057,7 +2140,9 @@
       "SZC": "visemes/warm_SZC.webp",
       "TDNL": "visemes/warm_TDNL.webp",
       "R": "visemes/warm_R.webp",
-      "KGH": "visemes/warm_KGH.webp"
+      "KGH": "visemes/warm_KGH.webp",
+      "A_50": "visemes/warm_A_50.webp",
+      "O_50": "visemes/warm_O_50.webp"
     },
     "irony": {
       "rest": "visemes/irony_rest.webp",
@@ -2072,7 +2157,9 @@
       "SZC": "visemes/irony_SZC.webp",
       "TDNL": "visemes/irony_TDNL.webp",
       "R": "visemes/irony_R.webp",
-      "KGH": "visemes/irony_KGH.webp"
+      "KGH": "visemes/irony_KGH.webp",
+      "A_50": "visemes/irony_A_50.webp",
+      "O_50": "visemes/irony_O_50.webp"
     },
     "serious": {
       "rest": "visemes/serious_rest.webp",
@@ -2087,7 +2174,9 @@
       "SZC": "visemes/serious_SZC.webp",
       "TDNL": "visemes/serious_TDNL.webp",
       "R": "visemes/serious_R.webp",
-      "KGH": "visemes/serious_KGH.webp"
+      "KGH": "visemes/serious_KGH.webp",
+      "A_50": "visemes/serious_A_50.webp",
+      "O_50": "visemes/serious_O_50.webp"
     }
   },
   "eyes": {
@@ -2171,6 +2260,55 @@
       "gaze_down": "eyes/surprise_gaze_down.webp",
       "gaze_up_right": "eyes/surprise_gaze_up_right.webp",
       "gaze_up_left": "eyes/surprise_gaze_up_left.webp"
+    }
+  },
+  "extHeight": 1344,
+  "torsoExt": "torso_ext.webp",
+  "depthVersion": 2,
+  "visemeAnchors": {
+    "neutral": {
+      "cx": 403.54,
+      "cy": 521.71,
+      "w": 144.78,
+      "angle": -0.0652
+    },
+    "warm": {
+      "cx": 402.87,
+      "cy": 513.87,
+      "w": 155.51,
+      "angle": -0.03735
+    },
+    "irony": {
+      "cx": 402.11,
+      "cy": 517.12,
+      "w": 148.43,
+      "angle": -0.03575
+    },
+    "serious": {
+      "cx": 404.12,
+      "cy": 523.39,
+      "w": 142.86,
+      "angle": -0.078
+    }
+  },
+  "regionBoxes": {
+    "upper": {
+      "x": 160,
+      "y": 210,
+      "w": 472,
+      "h": 252
+    },
+    "mid": {
+      "x": 168,
+      "y": 230,
+      "w": 456,
+      "h": 356
+    },
+    "lower": {
+      "x": 176,
+      "y": 392,
+      "w": 440,
+      "h": 296
     }
   }
 }
