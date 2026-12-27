@@ -1,15 +1,16 @@
 /**
- * JESS v12 Full-Frame Video Playback Avatar Engine
- * - Whole-frame photographic playback of real living footage (idle + speaking) with
- *   offline LivePortrait full-frame emotion variants baked onto identical source frames.
- * - Zero face patches, zero alpha crossfades between mismatched faces, zero ghosting.
- * - Ahead-of-playback Viterbi contiguous-segment planner aligns speaking footage to
- *   the decoded audio RMS envelope, cutting only at pose-matched non-blinking portals.
- * - Emotion transitions step through pre-rendered 50% intermediate full-frame intensity
- *   frames so every rendered frame is a single coherent photograph.
- * - Bounded memory on iPhone Safari: binary WebP frame packs (~15 MB total) decoded
- *   on-demand with lookahead into a strictly capped 18-frame ImageBitmap LRU cache
- *   (calling bitmap.close() on eviction) rendered onto a 2D canvas with torso extension.
+ * JESS v13 Full-Frame 24fps Video Playback Avatar Engine
+ * - Whole-frame photographic 24fps playback of real living footage (idle + neutral speaking)
+ *   with offline LivePortrait full-frame emotion variants baked onto identical source frames.
+ * - Zero face patches, zero alpha crossfades, zero ghosting.
+ * - Ahead-of-playback 24fps Viterbi contiguous-segment planner calibrated for moderate,
+ *   varied conversational speech (rounded vowels, closures, no toothy grin outside happy).
+ * - Smooth 0.33–0.42s full-frame emotion transitions & return-to-idle easing via pre-rendered
+ *   33% and 67% LivePortrait intensity packs on matching frames.
+ * - Thoughtful "thinking" dialogue state while waiting for LLM replies, occasional brief
+ *   natural glance aside during idle, and pose-matched idle portals to prevent looped bobbing.
+ * - Bounded memory on iPhone Safari: binary WebP frame packs decoded on-demand with lookahead
+ *   into a strictly capped 24-frame ImageBitmap LRU cache (calling bitmap.close() on eviction).
  */
 
 import {
@@ -17,9 +18,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261228d";
+} from "./behavior_director.js?v=20261228e";
 
-const ASSET_VERSION = "20261228d";
+const ASSET_VERSION = "20261228e";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -31,10 +32,10 @@ const EMOTION_MAP = {
   neutral:       "calm",
   calm:          "calm",
   warm:          "calm",
-  smile:         "calm",
   friendly:      "calm",
   confident:     "calm",
   interest:      "calm",
+  smile:         "happy",
   happy:         "happy",
   joy:           "happy",
   excited:       "happy",
@@ -91,17 +92,16 @@ function parseFramePack(arrayBuffer) {
  * Strictly bounded LRU cache of decoded ImageBitmaps (iPhone Safari memory safe).
  */
 class FrameCache {
-  constructor(maxEntries = 18) {
+  constructor(maxEntries = 24) {
     this._max = maxEntries;
-    this._map = new Map();       // key -> ImageBitmap | HTMLImageElement
-    this._inflight = new Map();  // key -> Promise
+    this._map = new Map();
+    this._inflight = new Map();
     this._useBitmap = typeof createImageBitmap === "function";
   }
 
   getSync(key) {
     const val = this._map.get(key);
     if (!val) return null;
-    // Refresh LRU order
     this._map.delete(key);
     this._map.set(key, val);
     return val;
@@ -187,24 +187,24 @@ export class AvatarController {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d", { alpha: false });
-    this._assetBase = "./assets/jess_v12";
+    this._assetBase = "./assets/jess_v13";
     this.manifest = null;
 
     this._ready = false;
     this._totalPackedFrames = 0;
-    this._packs = {};          // idle, calm, empathy, thinking, irony, surprise, happy, trans50
+    this._packs = {};
     this._neutralImg = null;
     this._torsoImg = null;
-    this._cache = new FrameCache(18);
+    this._cache = new FrameCache(24);
     this._lastDrawnFrame = null;
 
-    // Live loop & timing
+    // Live loop & timing (24 fps)
     this._running = false;
     this._rafId = null;
     this._lastTime = 0;
-    this._fps = 12;
+    this._fps = 24;
     this._frameAccum = 0;
-    this._frameDt = 1 / 12;
+    this._frameDt = 1 / 24;
 
     // Dialogue & playback state
     this._dialogueState = "idle"; // idle | listening | thinking | speaking
@@ -212,14 +212,25 @@ export class AvatarController {
     this._idleIdx = 0;
     this._spkIdx = 0;
 
-    // Emotion state (zero-ghosting 50% intermediate step queue)
+    // Idle specials: thoughtful waiting & occasional brief glance aside + idle portals
+    this._idleSpecial = null;     // { kind: "thinking"|"glance", phase?: "in"|"hold"|"out", idx: number, dir?: 1|-1 }
+    this._idlePortalCooldown = 96;
+    this._idleGlanceCooldown = 140;
+
+    // Smooth multi-step full-frame emotion transitions (0.33–0.42s @ 24fps)
     this._curEmotion = "calm";
     this._targetEmotion = "calm";
     this._rawTargetEmotion = "calm";
-    this._emoStepQueue = [];      // array of { pack: string, idx: number, nextEmo?: string }
+    this._emoTrans = [];          // [{ pack: "trans33"|"trans67"|"calm", emo?: string, finalizeEmo?: string }]
+    this._activeEmoStep = null;
 
-    // Planned speech path (ahead-of-playback Viterbi)
-    this._speechPlan = null;      // { path: Int16Array, fps: number, audioEl, startPerfMs, winStart }
+    // Smooth return-to-idle easing queue
+    this._exitToIdleQueue = [];   // [{ pack: string, emo?: string, spkIdx: number }]
+    this._activeExitFrame = null;
+
+    // Planned speech path (ahead-of-playback 24fps Viterbi)
+    this._speechPlan = null;
+    this._lastPlanSeg = -1;
     this._speechEnergy = 0;
     this._visCur = "rest";
     this._stepCur = 0;
@@ -230,8 +241,8 @@ export class AvatarController {
     // Action log & compatibility director
     this._actionLog = [];
     this._headCur = { pitch: 0, yaw: 0, roll: 0 };
-    this._trans50Map = new Map(); // "emo:spkIdx" -> idx in trans50 pack
-    this._trans50Indices = [];
+    this._transMap = new Map();   // "emo:spkIdx" -> idx in trans33 / trans67 pack
+    this._transIndices = [];
 
     this.director = new BehaviorDirector({
       onAction: (id, opts) => this.playAction(id, opts),
@@ -277,23 +288,23 @@ export class AvatarController {
   }
 
   async loadModel(assetBase, onProgress) {
-    this._assetBase = assetBase || "./assets/jess_v12";
+    this._assetBase = assetBase || "./assets/jess_v13";
     onProgress?.(0.05);
 
     const manResp = await fetch(this._assetUrl("manifest.json"));
     if (!manResp.ok) throw new Error(`Manifest HTTP ${manResp.status}`);
     this.manifest = await manResp.json();
-    this._fps = this.manifest.fps || 12;
+    this._fps = this.manifest.fps || 24;
     this._frameDt = 1 / this._fps;
 
-    // Build trans50 lookup map
-    const t50 = this.manifest.trans50;
-    if (t50 && Array.isArray(t50.emotions) && Array.isArray(t50.frameIndices)) {
-      this._trans50Indices = t50.frameIndices;
+    // Build trans33 / trans67 lookup map (both share identical emo x frameIndices layout)
+    const tr = this.manifest.trans;
+    if (tr && Array.isArray(tr.emotions) && Array.isArray(tr.frameIndices)) {
+      this._transIndices = tr.frameIndices;
       let k = 0;
-      for (const emo of t50.emotions) {
-        for (const spkIdx of t50.frameIndices) {
-          this._trans50Map.set(`${emo}:${spkIdx}`, k++);
+      for (const emo of tr.emotions) {
+        for (const spkIdx of tr.frameIndices) {
+          this._transMap.set(`${emo}:${spkIdx}`, k++);
         }
       }
     }
@@ -324,8 +335,8 @@ export class AvatarController {
       })
     );
 
-    // Pre-decode first 4 idle frames so loop starts seamlessly on tick 1
-    for (let i = 0; i < 4; i++) {
+    // Pre-decode first 5 idle frames so 24fps loop starts seamlessly on tick 1
+    for (let i = 0; i < 5; i++) {
       this._cache.preload(`idle:${i}`, this._packs.idle, i);
     }
 
@@ -380,20 +391,35 @@ export class AvatarController {
     if (this.director) this.director.setDialogueState(this._dialogueState);
 
     if (this._dialogueState === "speaking") {
+      this._exitToIdleQueue = [];
+      this._activeExitFrame = null;
+      this._idleSpecial = null;
       if (this._mode !== "speaking") {
         this._enterSpeakingMode();
+      }
+    } else if (this._dialogueState === "thinking") {
+      if (this._mode === "speaking") {
+        this._exitSpeakingToIdle();
+      }
+      // Smoothly ramp into thoughtful waiting expression
+      if (this._packs.idleThinking && (!this._idleSpecial || this._idleSpecial.kind !== "thinking")) {
+        this._idleSpecial = { kind: "thinking", phase: "in", idx: 0, dir: 1 };
+        for (let i = 0; i < 6; i++) {
+          this._cache.preload(`idleThinking:${i}`, this._packs.idleThinking, i);
+        }
       }
     } else if (this._dialogueState === "listening" || this._dialogueState === "idle") {
       if (this._mode === "speaking" || prev === "speaking") {
         this._exitSpeakingToIdle();
       }
-      // Gently return emotion to calm when listening so Jess never holds a post-speech grin
+      // Smoothly ramp out of thoughtful waiting if active
+      if (this._idleSpecial && this._idleSpecial.kind === "thinking" && this._idleSpecial.phase !== "out") {
+        const ramp = this.manifest?.idle?.thinkingRamp || 6;
+        this._idleSpecial.phase = "out";
+        this._idleSpecial.idx = Math.min(ramp - 1, this._idleSpecial.idx);
+      }
       if (this._targetEmotion !== "calm") {
         this.setEmotion("calm", 1.0);
-      }
-    } else if (this._dialogueState === "thinking") {
-      if (this._mode === "speaking") {
-        this._exitSpeakingToIdle();
       }
     }
   }
@@ -405,6 +431,7 @@ export class AvatarController {
     this._stepCur = 0;
     this._stepTarget = 0;
     this._curVisemes = { rest: 1.0 };
+    this._idleSpecial = null;
     this._exitSpeakingToIdle();
     this.setEmotion("calm", 1.0);
   }
@@ -419,7 +446,7 @@ export class AvatarController {
 
   /**
    * Called by VisemePlayer.startWithAudio with the decoded audio RMS envelope ahead of playback.
-   * Plans a contiguous full-frame speaking path via Viterbi DP in ~1ms.
+   * Plans a contiguous 24fps full-frame speaking path via Viterbi DP in ~1ms.
    */
   setSpeechEnvelope(envelope, envelopeFps = 50, audioEl = null, audioWindow = null) {
     this._audioEl = audioEl || this._audioEl;
@@ -427,6 +454,10 @@ export class AvatarController {
       this._speechPlan = null;
       return;
     }
+
+    this._exitToIdleQueue = [];
+    this._activeExitFrame = null;
+    this._idleSpecial = null;
 
     const winStart = audioWindow && Number.isFinite(audioWindow.startSec) && audioWindow.startSec >= 0
       ? audioWindow.startSec : 0;
@@ -437,9 +468,8 @@ export class AvatarController {
 
     const fps = this._fps;
     const nFrames = Math.max(2, Math.ceil((winEnd - winStart) * fps) + 1);
-    const env12 = new Float32Array(nFrames);
+    const envF = new Float32Array(nFrames);
 
-    // Resample envelope to 12fps using max-RMS in each 83ms bin (keeps syllable peaks crisp!)
     const envArr = envelope;
     let maxVal = 0.05;
     for (let i = 0; i < envArr.length; i++) {
@@ -456,14 +486,14 @@ export class AvatarController {
       for (let i = i0; i < i1; i++) {
         if (envArr[i] > pk) pk = envArr[i];
       }
-      env12[k] = clamp((pk - 0.014) / (normScale - 0.014), 0, 1);
+      envF[k] = clamp((pk - 0.015) / (normScale - 0.015), 0, 1);
     }
 
     const startSpkIdx = this._mode === "speaking"
       ? this._spkIdx
       : (this.manifest.speaking.idleToSpk?.[this._idleIdx]?.[0] ?? 0);
 
-    const path = this._planViterbiPath(env12, startSpkIdx, this._targetEmotion === "happy");
+    const path = this._planViterbiPath(envF, startSpkIdx, this._targetEmotion === "happy");
     this._speechPlan = {
       path,
       fps,
@@ -472,11 +502,20 @@ export class AvatarController {
       startPerfMs: performance.now(),
     };
 
+    // Track dominant speaking segment so next utterance prefers variety
+    const segs = this.manifest.speaking.segments || [];
+    const midIdx = path[Math.floor(path.length * 0.5)] || 0;
+    for (let si = 0; si < segs.length; si++) {
+      if (midIdx >= segs[si][0] && midIdx <= segs[si][1]) {
+        this._lastPlanSeg = si;
+        break;
+      }
+    }
+
     if (this._mode !== "speaking") {
       this._mode = "speaking";
       this._spkIdx = path[0];
     }
-    // Pre-decode first 4 planned frames immediately
     this._predecodeUpcoming(0);
   }
 
@@ -485,23 +524,24 @@ export class AvatarController {
   }
 
   /**
-   * Viterbi DP planner over the 79 curated 12fps speaking frames.
-   * Strongly prefers contiguous forward runs (i -> i+1) within segments,
-   * cutting only at pose-matched low-L1 portals when needed to match audio openness/pauses.
+   * 24fps Viterbi DP planner calibrated for natural moderate conversational speech.
    */
-  _planViterbiPath(env12, startIdx, allowBroadSmile) {
+  _planViterbiPath(envF, startIdx, allowBroadSmile) {
     const spk = this.manifest.speaking;
     const N = spk.count;
-    const T = env12.length;
+    const T = envF.length;
     const jaws = spk.jaw;
     const smiles = spk.smile;
     const blinks = spk.blink;
     const portals = spk.portals;
+    const segments = spk.segments || [];
 
-    // Build segment-end lookup so we don't step across non-contiguous segment boundaries
     const segEnd = new Uint8Array(N);
-    for (const [, end] of spk.segments) {
-      if (end >= 0 && end < N) segEnd[end] = 1;
+    const segOf = new Int8Array(N).fill(-1);
+    for (let si = 0; si < segments.length; si++) {
+      const [s, e] = segments[si];
+      for (let k = s; k <= e && k < N; k++) segOf[k] = si;
+      if (e >= 0 && e < N) segEnd[e] = 1;
     }
 
     const INF = 1e9;
@@ -509,22 +549,23 @@ export class AvatarController {
     let curDp = new Float32Array(N);
     const parent = new Int16Array(T * N).fill(-1);
 
-    // Initialize at startIdx (and closely matched neutral frames)
     prevDp[clamp(startIdx, 0, N - 1)] = 0;
     for (let j = 0; j < N; j++) {
       if (j !== startIdx && jaws[j] < 0.03 && blinks[j] < 0.2) {
-        prevDp[j] = 0.6;
+        const varBonus = (this._lastPlanSeg > 0 && segOf[j] === this._lastPlanSeg) ? 0.35 : 0.0;
+        prevDp[j] = 0.45 + varBonus;
       }
     }
 
     for (let t = 1; t < T; t++) {
       curDp.fill(INF);
-      const e = env12[t];
-      const isSilent = e < 0.06;
-      const targetJaw = isSilent ? 0.0 : (0.10 + 0.34 * Math.pow(e, 0.7));
+      const e = envF[t];
+      const isSilent = e < 0.065;
+      // Calibrated moderate conversational jaw target (0.04..0.27, never forcing wide grins)
+      const targetJaw = isSilent ? 0.0 : (0.04 + 0.23 * Math.pow(e, 0.85));
       const rowOff = t * N;
 
-      // 1) Contiguous forward step within same segment: i -> i+1 (cost 0.0)
+      // 1) Contiguous 24fps forward step within same segment: i -> i+1 (cost 0.0)
       for (let i = 0; i < N - 1; i++) {
         if (segEnd[i]) continue;
         const c = prevDp[i];
@@ -534,9 +575,9 @@ export class AvatarController {
         }
       }
 
-      // 2) Gentle 1-frame hold during silence or peak: i -> i (cost 0.34)
+      // 2) Gentle 1-frame hold during silence or pause: i -> i (cost 0.38)
       for (let i = 0; i < N; i++) {
-        const c = prevDp[i] + 0.34;
+        const c = prevDp[i] + 0.38;
         if (c < curDp[i]) {
           curDp[i] = c;
           parent[rowOff + i] = i;
@@ -552,7 +593,7 @@ export class AvatarController {
         for (let p = 0; p < plist.length; p++) {
           const j = plist[p][0];
           const l1 = plist[p][1];
-          const c = pi + 0.48 + 0.11 * l1;
+          const c = pi + 0.55 + 0.12 * l1;
           if (c < curDp[j]) {
             curDp[j] = c;
             parent[rowOff + j] = i;
@@ -567,10 +608,11 @@ export class AvatarController {
         if (isSilent) {
           if (jaws[j] > 0.04) emis += 3.2;
         } else {
-          if (jaws[j] < 0.06) emis += 2.4 * e;
+          if (jaws[j] < 0.03 && e > 0.25) emis += 1.6 * e;
         }
-        if (!allowBroadSmile && smiles[j] > 0.80) {
-          emis += (smiles[j] - 0.80) * 6.0;
+        // Keep calm/empathy/thinking/surprise unsmiling
+        if (!allowBroadSmile && smiles[j] > 0.72) {
+          emis += (smiles[j] - 0.72) * 5.0;
         }
         if (blinks[j] > 0.30) emis += 1.5;
         curDp[j] += emis;
@@ -603,6 +645,9 @@ export class AvatarController {
 
   _enterSpeakingMode() {
     this._mode = "speaking";
+    this._exitToIdleQueue = [];
+    this._activeExitFrame = null;
+    this._idleSpecial = null;
     if (this.manifest?.speaking?.idleToSpk) {
       const entry = this.manifest.speaking.idleToSpk[this._idleIdx];
       if (entry) this._spkIdx = entry[0];
@@ -612,42 +657,69 @@ export class AvatarController {
   _exitSpeakingToIdle() {
     if (this._mode !== "speaking") return;
     this._speechPlan = null;
-    // Queue a clean 1-frame 50% step back to calm if currently in a strong emotion
-    if (this._curEmotion !== "calm") {
-      const tIdx = this._nearestTrans50Idx(this._curEmotion, this._spkIdx, true);
-      if (tIdx >= 0) {
-        this._emoStepQueue = [{ pack: "trans50", idx: tIdx, nextEmo: "calm" }];
-      } else {
-        this._curEmotion = "calm";
+    this._emoTrans = [];
+    this._activeEmoStep = null;
+
+    // Pick a closed-mouth speaking frame near current _spkIdx so exit never freezes mid-open
+    const jaws = this.manifest?.speaking?.jaw || [];
+    let exitSpk = this._spkIdx;
+    if ((jaws[exitSpk] || 0) >= 0.04) {
+      let bestDist = 1e9;
+      for (let j = 0; j < jaws.length; j++) {
+        if (jaws[j] < 0.03) {
+          const d = Math.abs(j - this._spkIdx);
+          if (d < bestDist) {
+            bestDist = d;
+            exitSpk = j;
+          }
+        }
       }
     }
-    // Jump via spkToIdle to the best pose-matched OPEN-EYED idle frame (never closed eyes!)
+
+    // Build smooth 0.33s (8-frame @ 24fps) return-to-idle easing queue
+    const q = [];
+    const emo = this._curEmotion;
+    if (emo !== "calm" && this._packs.trans67 && this._packs.trans33) {
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans67", emo, spkIdx: exitSpk });
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans33", emo, spkIdx: exitSpk });
+      for (let k = 0; k < 2; k++) q.push({ pack: "calm", spkIdx: exitSpk });
+    } else {
+      q.push({ pack: "calm", spkIdx: exitSpk });
+      q.push({ pack: "calm", spkIdx: exitSpk });
+    }
+
+    this._exitToIdleQueue = q;
+    this._curEmotion = "calm";
+
+    // Target pose-matched OPEN-EYED idle frame once exit queue finishes
     if (this.manifest?.speaking?.spkToIdle) {
-      const exit = this.manifest.speaking.spkToIdle[this._spkIdx];
-      if (exit) {
-        this._idleIdx = exit[0];
-      }
+      const exit = this.manifest.speaking.spkToIdle[exitSpk];
+      if (exit) this._idleIdx = exit[0];
     }
     this._mode = "idle";
   }
 
-  _nearestTrans50Idx(emo, spkIdx, forceClosed = false) {
-    if (emo === "calm" || !this._trans50Indices.length) return -1;
-    const jaws = this.manifest?.speaking?.jaw || [];
-    const wantOpen = !forceClosed && (jaws[spkIdx] || 0) >= 0.05;
-    let bestSpk = this._trans50Indices[0];
-    let bestDist = 1e9;
-    for (const cand of this._trans50Indices) {
-      const candOpen = (jaws[cand] || 0) >= 0.05;
-      const pen = (candOpen !== wantOpen) ? 200 : 0;
-      const dist = pen + Math.abs(cand - spkIdx);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestSpk = cand;
+  /**
+   * Find the exact (or 1-frame-nearest) pre-rendered transition index in trans33/trans67
+   * for a given emotion and live speaking frame index.
+   */
+  _transIdxFor(emo, spkIdx) {
+    if (!emo || emo === "calm" || !this._transIndices.length) return -1;
+    // Direct hit for even indices (0, 2, 4, ...)
+    const exact = this._transMap.get(`${emo}:${spkIdx}`);
+    if (exact !== undefined) return exact;
+    // Nearest pre-rendered transition index (at most 1 frame = 41ms away, same phrase!)
+    let bestSpk = this._transIndices[0];
+    let bestDist = Math.abs(bestSpk - spkIdx);
+    for (let i = 1; i < this._transIndices.length; i++) {
+      const d = Math.abs(this._transIndices[i] - spkIdx);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSpk = this._transIndices[i];
       }
     }
-    const packedIdx = this._trans50Map.get(`${emo}:${bestSpk}`);
-    return packedIdx !== undefined ? packedIdx : -1;
+    const near = this._transMap.get(`${emo}:${bestSpk}`);
+    return near !== undefined ? near : -1;
   }
 
   setEmotion(emotionName, intensity = 1.0, _opts = {}) {
@@ -657,22 +729,34 @@ export class AvatarController {
     const nextEmo = intensity < 0.25 ? "calm" : mapped;
     this._targetEmotion = nextEmo;
 
-    if (nextEmo === this._curEmotion) return;
+    if (nextEmo === this._curEmotion && this._emoTrans.length === 0) return;
 
-    // Build zero-ghosting whole-frame 50% intermediate step queue
+    // Build smooth 0.33–0.42s full-frame transition queue at 24fps on live matching frames!
+    const fromEmo = this._curEmotion;
     const q = [];
-    if (this._curEmotion !== "calm") {
-      const tOut = this._nearestTrans50Idx(this._curEmotion, this._spkIdx, this._mode !== "speaking");
-      if (tOut >= 0) q.push({ pack: "trans50", idx: tOut, nextEmo: "calm" });
+
+    if (fromEmo === "calm" && nextEmo !== "calm") {
+      // calm -> B: 4f @ 33% + 4f @ 67% = 8 frames (0.33s)
+      for (let k = 0; k < 4; k++) q.push({ pack: "trans33", emo: nextEmo });
+      for (let k = 0; k < 4; k++) q.push({ pack: "trans67", emo: nextEmo, finalizeEmo: k === 3 ? nextEmo : undefined });
+    } else if (fromEmo !== "calm" && nextEmo === "calm") {
+      // A -> calm: 4f @ 67% + 4f @ 33% = 8 frames (0.33s)
+      for (let k = 0; k < 4; k++) q.push({ pack: "trans67", emo: fromEmo });
+      for (let k = 0; k < 4; k++) q.push({ pack: "trans33", emo: fromEmo, finalizeEmo: k === 3 ? "calm" : undefined });
+    } else if (fromEmo !== nextEmo) {
+      // A -> B: 2f A@67% + 2f A@33% + 2f calm + 2f B@33% + 2f B@67% = 10 frames (0.42s)
+      for (let k = 0; k < 2; k++) q.push({ pack: "trans67", emo: fromEmo });
+      for (let k = 0; k < 2; k++) q.push({ pack: "trans33", emo: fromEmo });
+      for (let k = 0; k < 2; k++) q.push({ pack: "calm" });
+      for (let k = 0; k < 2; k++) q.push({ pack: "trans33", emo: nextEmo });
+      for (let k = 0; k < 2; k++) q.push({ pack: "trans67", emo: nextEmo, finalizeEmo: k === 1 ? nextEmo : undefined });
     }
-    if (nextEmo !== "calm") {
-      const tIn = this._nearestTrans50Idx(nextEmo, this._spkIdx, this._mode !== "speaking");
-      if (tIn >= 0) q.push({ pack: "trans50", idx: tIn, nextEmo });
-    }
-    if (q.length) {
-      this._emoStepQueue = q;
+
+    if (q.length && this._packs.trans33 && this._packs.trans67) {
+      this._emoTrans = q;
     } else {
       this._curEmotion = nextEmo;
+      this._emoTrans = [];
     }
   }
 
@@ -721,7 +805,6 @@ export class AvatarController {
     this._actionLog.push({ id, at: performance.now(), source: options.source || "api" });
     if (this._actionLog.length > 40) this._actionLog.shift();
 
-    // Subtle emotion hint if an explicit facial action is requested during calm
     const hint = ACTION_EMOTION_HINTS[id];
     if (hint && options.source === "cue" && this._targetEmotion === "calm") {
       this.setEmotion(hint, 0.8);
@@ -761,8 +844,9 @@ export class AvatarController {
     );
     return {
       ready: this._ready,
-      engine: "jess-v12-fullframe-video",
+      engine: "jess-v13-fullframe-24fps",
       mode: this._mode,
+      idleSpecial: this._idleSpecial?.kind || null,
       fps: this._fps,
       loadedImages: this._totalPackedFrames,
       loadedTiles: this._totalPackedFrames,
@@ -789,7 +873,6 @@ export class AvatarController {
 
     this._frameAccum += dt;
     if (this._frameAccum < this._frameDt) return;
-    // Cap catch-up to 2 ticks so tab-switch doesn't fast-forward
     const ticks = Math.min(2, Math.floor(this._frameAccum / this._frameDt));
     this._frameAccum -= ticks * this._frameDt;
 
@@ -800,28 +883,101 @@ export class AvatarController {
   }
 
   _advanceOneFrame(nowMs) {
-    // 1) If we have a queued 50% intermediate emotion step, play it for 1 tick!
-    if (this._emoStepQueue.length > 0) {
-      const step = this._emoStepQueue.shift();
-      this._activeOverride = step;
-      if (step.nextEmo) this._curEmotion = step.nextEmo;
-      // Still advance underlying frame clock so motion stays continuous
-      if (this._mode === "idle") {
-        this._idleIdx = (this._idleIdx + 1) % (this._packs.idle?.count || 180);
+    // 1) Smooth return-to-idle easing queue (takes priority right after speech ends)
+    if (this._exitToIdleQueue.length > 0) {
+      this._activeExitFrame = this._exitToIdleQueue.shift();
+      this._activeEmoStep = null;
+      return;
+    }
+    this._activeExitFrame = null;
+
+    // 2) Speaking mode
+    if (this._mode === "speaking") {
+      this._advanceSpeakingIndex(nowMs);
+      if (this._emoTrans.length > 0) {
+        const step = this._emoTrans.shift();
+        this._activeEmoStep = step;
+        if (step.finalizeEmo) this._curEmotion = step.finalizeEmo;
       } else {
-        this._advanceSpeakingIndex(nowMs);
+        this._activeEmoStep = null;
+        this._curEmotion = this._targetEmotion;
       }
       return;
     }
-    this._activeOverride = null;
+
+    // 3) Idle mode: thoughtful waiting ("thinking") or occasional brief glance aside
+    this._activeEmoStep = null;
     this._curEmotion = this._targetEmotion;
 
-    if (this._mode === "speaking") {
-      this._advanceSpeakingIndex(nowMs);
-    } else {
-      // Continuous living idle loop (180 frames @ 12fps = 15s seamless loop)
-      const idleCount = this._packs.idle?.count || 180;
-      this._idleIdx = (this._idleIdx + 1) % idleCount;
+    if (this._idleSpecial) {
+      if (this._idleSpecial.kind === "thinking") {
+        const pack = this._packs.idleThinking;
+        const count = pack ? pack.count : 30;
+        const ramp = this.manifest?.idle?.thinkingRamp || 6;
+        if (this._idleSpecial.phase === "in") {
+          this._idleSpecial.idx++;
+          if (this._idleSpecial.idx >= ramp) {
+            this._idleSpecial.idx = ramp;
+            this._idleSpecial.phase = "hold";
+            this._idleSpecial.dir = 1;
+          }
+        } else if (this._idleSpecial.phase === "hold") {
+          this._idleSpecial.idx += this._idleSpecial.dir;
+          if (this._idleSpecial.idx >= count - 1) {
+            this._idleSpecial.idx = count - 1;
+            this._idleSpecial.dir = -1;
+          } else if (this._idleSpecial.idx <= ramp) {
+            this._idleSpecial.idx = ramp;
+            this._idleSpecial.dir = 1;
+          }
+        } else if (this._idleSpecial.phase === "out") {
+          this._idleSpecial.idx--;
+          if (this._idleSpecial.idx < 0) {
+            this._idleSpecial = null;
+            this._idleIdx = 0;
+          }
+        }
+        return;
+      }
+
+      if (this._idleSpecial.kind === "glance") {
+        const gCount = this._packs.idleGlance ? this._packs.idleGlance.count : 28;
+        this._idleSpecial.idx++;
+        if (this._idleSpecial.idx >= gCount) {
+          const gStart = this.manifest?.idle?.glanceStart || 100;
+          const idleCount = this._packs.idle?.count || 240;
+          this._idleIdx = (gStart + gCount) % idleCount;
+          this._idleSpecial = null;
+          this._idleGlanceCooldown = 190 + Math.floor(Math.random() * 90);
+        }
+        return;
+      }
+    }
+
+    // 4) Standard 24fps living idle with pose-matched portals (prevents looped bobbing)
+    const idleCount = this._packs.idle?.count || 240;
+    this._idleIdx = (this._idleIdx + 1) % idleCount;
+
+    // Trigger occasional brief glance aside at exact pose-matched glanceStart
+    if (this._packs.idleGlance && this._dialogueState !== "thinking") {
+      this._idleGlanceCooldown--;
+      const gStart = this.manifest?.idle?.glanceStart ?? 100;
+      if (this._idleGlanceCooldown <= 0 && this._idleIdx === gStart) {
+        this._idleSpecial = { kind: "glance", idx: 0 };
+        for (let a = 0; a < 5; a++) {
+          this._cache.preload(`idleGlance:${a}`, this._packs.idleGlance, a);
+        }
+        return;
+      }
+    }
+
+    // Occasional pose-matched idle portal to vary sub-segments
+    this._idlePortalCooldown--;
+    const iPortals = this.manifest?.idle?.portals;
+    if (this._idlePortalCooldown <= 0 && iPortals && iPortals[this._idleIdx]?.length) {
+      const cands = iPortals[this._idleIdx];
+      this._idleIdx = cands[Math.floor(Math.random() * cands.length)];
+      this._idlePortalCooldown = 84 + Math.floor(Math.random() * 72);
     }
   }
 
@@ -829,7 +985,6 @@ export class AvatarController {
     const spk = this.manifest?.speaking;
     if (!spk) return;
 
-    // A) Ahead-of-playback Viterbi plan synchronized to audioEl.currentTime
     if (this._speechPlan && this._speechPlan.path.length > 0) {
       const plan = this._speechPlan;
       const aEl = plan.audioEl;
@@ -845,7 +1000,7 @@ export class AvatarController {
       return;
     }
 
-    // B) Live reactive contiguous fallback (when no decoded envelope is available)
+    // Live reactive contiguous fallback
     const N = spk.count;
     const jaws = spk.jaw;
     const wantOpen = this._speechEnergy > 0.14 || (this._visCur !== "rest" && this._visCur !== "PBM" && this._stepTarget > 0.4);
@@ -859,48 +1014,51 @@ export class AvatarController {
     }
     if (inSameSeg) {
       const nextJaw = jaws[nextContig];
-      if ((wantOpen && nextJaw >= 0.05) || (!wantOpen && nextJaw < 0.08)) {
+      const nextMatches = wantOpen ? nextJaw >= 0.03 : nextJaw < 0.05;
+      if (nextMatches || Math.random() < 0.72) {
         this._spkIdx = nextContig;
         return;
       }
     }
-    // Otherwise jump via cleanest portal matching wantOpen
-    const plist = spk.portals[this._spkIdx] || [];
-    let bestJ = inSameSeg ? nextContig : 4;
-    let bestScore = 1e9;
-    for (const [j, l1] of plist) {
-      const jOpen = jaws[j] >= 0.10;
-      const sc = l1 + (jOpen === wantOpen ? 0 : 12);
-      if (sc < bestScore) {
-        bestScore = sc;
-        bestJ = j;
+    const plist = spk.portals?.[this._spkIdx] || [];
+    if (plist.length) {
+      let bestJ = plist[0][0];
+      let bestScore = 1e9;
+      for (const [j, l1] of plist) {
+        const jJaw = jaws[j];
+        const diff = wantOpen ? Math.abs(jJaw - 0.18) : jJaw;
+        const sc = diff * 10 + l1 * 0.25;
+        if (sc < bestScore) {
+          bestScore = sc;
+          bestJ = j;
+        }
       }
+      this._spkIdx = bestJ;
+      return;
     }
-    this._spkIdx = clamp(bestJ, 0, N - 1);
+    this._spkIdx = wantOpen ? 4 : 0;
   }
 
   _predecodeUpcoming(planIdx) {
-    const emoPackName = this._packs[this._curEmotion] ? this._curEmotion : "calm";
+    const emoPackName = this._packs[this._targetEmotion] ? this._targetEmotion : "calm";
     const emoPack = this._packs[emoPackName];
     if (this._mode === "speaking" && this._speechPlan && emoPack) {
       const path = this._speechPlan.path;
-      for (let ahead = 1; ahead <= 3; ahead++) {
+      for (let ahead = 1; ahead <= 5; ahead++) {
         const k = Math.min(path.length - 1, planIdx + ahead);
         const fi = path[k];
         this._cache.preload(`${emoPackName}:${fi}`, emoPack, fi);
+        // Preload upcoming transition frames too
+        if (ahead <= this._emoTrans.length) {
+          const st = this._emoTrans[ahead - 1];
+          if (st.pack === "calm") {
+            this._cache.preload(`calm:${fi}`, this._packs.calm, fi);
+          } else {
+            const ti = this._transIdxFor(st.emo, fi);
+            if (ti >= 0) this._cache.preload(`${st.pack}:${ti}`, this._packs[st.pack], ti);
+          }
+        }
       }
-    }
-    if (this._mode === "idle" && this._packs.idle) {
-      const n = this._packs.idle.count;
-      for (let ahead = 1; ahead <= 3; ahead++) {
-        const fi = (this._idleIdx + ahead) % n;
-        this._cache.preload(`idle:${fi}`, this._packs.idle, fi);
-      }
-    }
-    // Also preload queued 50% transition frame
-    if (this._emoStepQueue.length > 0 && this._packs.trans50) {
-      const s = this._emoStepQueue[0];
-      this._cache.preload(`trans50:${s.idx}`, this._packs.trans50, s.idx);
     }
   }
 
@@ -909,12 +1067,43 @@ export class AvatarController {
 
     let packName;
     let idx;
-    if (this._activeOverride) {
-      packName = this._activeOverride.pack;
-      idx = this._activeOverride.idx;
+
+    if (this._activeExitFrame) {
+      const ex = this._activeExitFrame;
+      if (ex.pack === "calm") {
+        packName = "calm";
+        idx = ex.spkIdx;
+      } else {
+        const ti = this._transIdxFor(ex.emo, ex.spkIdx);
+        packName = ti >= 0 ? ex.pack : "calm";
+        idx = ti >= 0 ? ti : ex.spkIdx;
+      }
     } else if (this._mode === "speaking") {
-      packName = this._packs[this._curEmotion] ? this._curEmotion : "calm";
-      idx = this._spkIdx;
+      if (this._activeEmoStep) {
+        const st = this._activeEmoStep;
+        if (st.pack === "calm") {
+          packName = "calm";
+          idx = this._spkIdx;
+        } else {
+          const ti = this._transIdxFor(st.emo, this._spkIdx);
+          packName = ti >= 0 ? st.pack : (this._packs[this._curEmotion] ? this._curEmotion : "calm");
+          idx = ti >= 0 ? ti : this._spkIdx;
+        }
+      } else {
+        packName = this._packs[this._curEmotion] ? this._curEmotion : "calm";
+        idx = this._spkIdx;
+      }
+    } else if (this._idleSpecial) {
+      if (this._idleSpecial.kind === "thinking" && this._packs.idleThinking) {
+        packName = "idleThinking";
+        idx = clamp(this._idleSpecial.idx, 0, this._packs.idleThinking.count - 1);
+      } else if (this._idleSpecial.kind === "glance" && this._packs.idleGlance) {
+        packName = "idleGlance";
+        idx = clamp(this._idleSpecial.idx, 0, this._packs.idleGlance.count - 1);
+      } else {
+        packName = "idle";
+        idx = this._idleIdx;
+      }
     } else {
       packName = "idle";
       idx = this._idleIdx;
@@ -927,16 +1116,21 @@ export class AvatarController {
       this._cache.preload(key, pack, idx);
     }
 
-    // Preload next 3 frames for smooth 12fps lookahead
-    if (this._mode === "idle" && this._packs.idle) {
+    // 5-frame lookahead at 24fps
+    if (this._mode === "idle" && !this._idleSpecial && this._packs.idle) {
       const n = this._packs.idle.count;
-      for (let a = 1; a <= 3; a++) {
+      for (let a = 1; a <= 5; a++) {
         const fi = (this._idleIdx + a) % n;
         this._cache.preload(`idle:${fi}`, this._packs.idle, fi);
       }
+    } else if (this._idleSpecial && pack) {
+      for (let a = 1; a <= 4; a++) {
+        const fi = clamp(idx + a, 0, pack.count - 1);
+        this._cache.preload(`${packName}:${fi}`, pack, fi);
+      }
     } else if (this._mode === "speaking" && !this._speechPlan && pack) {
       const n = pack.count;
-      for (let a = 1; a <= 2; a++) {
+      for (let a = 1; a <= 3; a++) {
         const fi = (idx + a) % n;
         this._cache.preload(`${packName}:${fi}`, pack, fi);
       }
@@ -951,8 +1145,6 @@ export class AvatarController {
 
   /**
    * Draw one whole photographic frame + seamless torso extension onto the 2D canvas.
-   * Uses exact cover framing anchored near the top so Jess's face fills tall phone screens
-   * cleanly without cropping her forehead or chin.
    */
   _drawFrame(frameImg) {
     const ctx = this.ctx;
@@ -965,13 +1157,11 @@ export class AvatarController {
     const torsoH = this._torsoImg ? (this.manifest?.torsoHeight || 180) : 0;
     const virtH = fh + torsoH;
 
-    // Cover scaling of virtual portrait (fw x virtH) into canvas (cw x ch)
     const scale = Math.max(cw / fw, ch / virtH);
     const drawW = fw * scale;
     const drawMainH = fh * scale;
     const drawTorsoH = torsoH * scale;
     const dx = (cw - drawW) * 0.5;
-    // Anchor top cleanly (same vertical framing as v11_phone_layout_check)
     const extraH = (drawMainH + drawTorsoH) - ch;
     const dy = -extraH * 0.14;
 
@@ -979,7 +1169,6 @@ export class AvatarController {
     ctx.fillRect(0, 0, cw, ch);
     ctx.drawImage(frameImg, dx, dy, drawW, drawMainH);
     if (this._torsoImg && drawTorsoH > 0) {
-      // Overlap 1px to guarantee zero subpixel seam
       ctx.drawImage(this._torsoImg, dx, dy + drawMainH - 1, drawW, drawTorsoH + 2);
     }
   }
