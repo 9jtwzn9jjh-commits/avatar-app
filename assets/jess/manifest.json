@@ -1,0 +1,2176 @@
+{
+  "version": "2.2.0",
+  "width": 768,
+  "height": 1024,
+  "neutral": "frames/neutral.webp",
+  "depth": "depth.webp",
+  "faceGeom": {
+    "fcx": 0.5191,
+    "fcy": 0.4275,
+    "frx": 0.2652,
+    "fry": 0.2729
+  },
+  "anchors": {
+    "neutral": {
+      "mouth": {
+        "cx": 402.12,
+        "cy": 514.82,
+        "w": 146.69,
+        "angle": -0.00897
+      },
+      "eyes": {
+        "cx": 395.24,
+        "cy": 352.79,
+        "w": 221.27,
+        "angle": -0.03818
+      }
+    },
+    "emo:calm": {
+      "mouth": {
+        "cx": 403.04,
+        "cy": 520.66,
+        "w": 145.31,
+        "angle": -0.05517
+      },
+      "eyes": {
+        "cx": 394.94,
+        "cy": 353.57,
+        "w": 222.63,
+        "angle": -0.04202
+      }
+    },
+    "emo:irony": {
+      "mouth": {
+        "cx": 401.55,
+        "cy": 507.24,
+        "w": 157.22,
+        "angle": -0.03612
+      },
+      "eyes": {
+        "cx": 396.04,
+        "cy": 353.51,
+        "w": 223.95,
+        "angle": -0.0329
+      }
+    },
+    "emo:irony_50": {
+      "mouth": {
+        "cx": 402.49,
+        "cy": 511.65,
+        "w": 152.98,
+        "angle": -0.02726
+      },
+      "eyes": {
+        "cx": 395.48,
+        "cy": 353.65,
+        "w": 222.51,
+        "angle": -0.03548
+      }
+    },
+    "emo:laughter": {
+      "mouth": {
+        "cx": 404.72,
+        "cy": 494.98,
+        "w": 178.12,
+        "angle": -0.04563
+      },
+      "eyes": {
+        "cx": 395.0,
+        "cy": 354.84,
+        "w": 217.13,
+        "angle": -0.03907
+      }
+    },
+    "emo:laughter_50": {
+      "mouth": {
+        "cx": 404.04,
+        "cy": 500.7,
+        "w": 165.67,
+        "angle": -0.04698
+      },
+      "eyes": {
+        "cx": 395.1,
+        "cy": 353.77,
+        "w": 219.06,
+        "angle": -0.03713
+      }
+    },
+    "emo:concentration": {
+      "mouth": {
+        "cx": 403.12,
+        "cy": 526.81,
+        "w": 138.13,
+        "angle": -0.07685
+      },
+      "eyes": {
+        "cx": 394.29,
+        "cy": 352.29,
+        "w": 216.03,
+        "angle": -0.04022
+      }
+    },
+    "emo:concentration_50": {
+      "mouth": {
+        "cx": 401.89,
+        "cy": 520.38,
+        "w": 142.57,
+        "angle": -0.04222
+      },
+      "eyes": {
+        "cx": 394.47,
+        "cy": 352.86,
+        "w": 218.69,
+        "angle": -0.03744
+      }
+    },
+    "emo:empathy": {
+      "mouth": {
+        "cx": 402.3,
+        "cy": 511.91,
+        "w": 152.36,
+        "angle": -0.01797
+      },
+      "eyes": {
+        "cx": 395.51,
+        "cy": 353.24,
+        "w": 223.23,
+        "angle": -0.04275
+      }
+    },
+    "emo:empathy_50": {
+      "mouth": {
+        "cx": 402.16,
+        "cy": 513.75,
+        "w": 149.17,
+        "angle": -0.01628
+      },
+      "eyes": {
+        "cx": 394.69,
+        "cy": 353.3,
+        "w": 223.78,
+        "angle": -0.04128
+      }
+    },
+    "emo:surprise": {
+      "mouth": {
+        "cx": 404.66,
+        "cy": 526.12,
+        "w": 138.03,
+        "angle": -0.05846
+      },
+      "eyes": {
+        "cx": 396.14,
+        "cy": 353.6,
+        "w": 223.44,
+        "angle": -0.05254
+      }
+    },
+    "emo:surprise_50": {
+      "mouth": {
+        "cx": 402.71,
+        "cy": 520.46,
+        "w": 144.98,
+        "angle": -0.02623
+      },
+      "eyes": {
+        "cx": 395.6,
+        "cy": 353.52,
+        "w": 222.49,
+        "angle": -0.0461
+      }
+    },
+    "act:brow.flash": {
+      "mouth": {
+        "cx": 405.85,
+        "cy": 507.71,
+        "w": 156.17,
+        "angle": -0.04113
+      },
+      "eyes": {
+        "cx": 396.67,
+        "cy": 348.06,
+        "w": 226.45,
+        "angle": -0.0518
+      }
+    },
+    "act:brow.arch": {
+      "mouth": {
+        "cx": 404.05,
+        "cy": 514.0,
+        "w": 152.68,
+        "angle": -0.04594
+      },
+      "eyes": {
+        "cx": 395.97,
+        "cy": 351.12,
+        "w": 223.71,
+        "angle": -0.0384
+      }
+    },
+    "act:brow.arch_50": {
+      "mouth": {
+        "cx": 403.05,
+        "cy": 514.1,
+        "w": 151.87,
+        "angle": -0.02626
+      },
+      "eyes": {
+        "cx": 395.53,
+        "cy": 352.49,
+        "w": 222.69,
+        "angle": -0.03827
+      }
+    },
+    "act:brow.arch:alt": {
+      "mouth": {
+        "cx": 402.15,
+        "cy": 518.67,
+        "w": 144.72,
+        "angle": -0.04603
+      },
+      "eyes": {
+        "cx": 394.43,
+        "cy": 355.04,
+        "w": 221.97,
+        "angle": -0.05757
+      }
+    },
+    "act:brow.arch:alt_50": {
+      "mouth": {
+        "cx": 401.93,
+        "cy": 516.02,
+        "w": 146.43,
+        "angle": -0.0286
+      },
+      "eyes": {
+        "cx": 394.82,
+        "cy": 353.53,
+        "w": 221.19,
+        "angle": -0.04871
+      }
+    },
+    "act:brow.knit": {
+      "mouth": {
+        "cx": 404.51,
+        "cy": 530.21,
+        "w": 136.69,
+        "angle": -0.10789
+      },
+      "eyes": {
+        "cx": 394.22,
+        "cy": 351.72,
+        "w": 212.81,
+        "angle": -0.04681
+      }
+    },
+    "act:brow.knit_50": {
+      "mouth": {
+        "cx": 402.77,
+        "cy": 522.53,
+        "w": 141.35,
+        "angle": -0.05581
+      },
+      "eyes": {
+        "cx": 394.45,
+        "cy": 352.29,
+        "w": 218.1,
+        "angle": -0.03827
+      }
+    },
+    "act:brow.concern": {
+      "mouth": {
+        "cx": 408.99,
+        "cy": 530.19,
+        "w": 142.21,
+        "angle": -0.08771
+      },
+      "eyes": {
+        "cx": 395.47,
+        "cy": 350.65,
+        "w": 222.54,
+        "angle": -0.05991
+      }
+    },
+    "act:brow.puzzle": {
+      "mouth": {
+        "cx": 403.42,
+        "cy": 525.26,
+        "w": 145.47,
+        "angle": -0.08123
+      },
+      "eyes": {
+        "cx": 390.86,
+        "cy": 353.35,
+        "w": 222.37,
+        "angle": -0.03545
+      }
+    },
+    "act:brow.puzzle_50": {
+      "mouth": {
+        "cx": 402.9,
+        "cy": 519.75,
+        "w": 145.82,
+        "angle": -0.04929
+      },
+      "eyes": {
+        "cx": 394.62,
+        "cy": 352.37,
+        "w": 219.04,
+        "angle": -0.03107
+      }
+    },
+    "act:brow.puzzle:alt": {
+      "mouth": {
+        "cx": 402.75,
+        "cy": 528.6,
+        "w": 137.59,
+        "angle": -0.07668
+      },
+      "eyes": {
+        "cx": 394.41,
+        "cy": 354.86,
+        "w": 215.73,
+        "angle": -0.0572
+      }
+    },
+    "act:brow.puzzle:alt_50": {
+      "mouth": {
+        "cx": 401.95,
+        "cy": 522.19,
+        "w": 142.79,
+        "angle": -0.04546
+      },
+      "eyes": {
+        "cx": 393.58,
+        "cy": 354.09,
+        "w": 215.75,
+        "angle": -0.04159
+      }
+    },
+    "act:eyes.open": {
+      "mouth": {
+        "cx": 407.28,
+        "cy": 524.4,
+        "w": 144.85,
+        "angle": -0.06988
+      },
+      "eyes": {
+        "cx": 395.6,
+        "cy": 348.61,
+        "w": 224.75,
+        "angle": -0.05014
+      }
+    },
+    "act:eyes.open_50": {
+      "mouth": {
+        "cx": 404.77,
+        "cy": 519.53,
+        "w": 143.75,
+        "angle": -0.04554
+      },
+      "eyes": {
+        "cx": 395.62,
+        "cy": 350.41,
+        "w": 223.56,
+        "angle": -0.04707
+      }
+    },
+    "act:eyes.inspect": {
+      "mouth": {
+        "cx": 405.41,
+        "cy": 529.53,
+        "w": 138.71,
+        "angle": -0.0919
+      },
+      "eyes": {
+        "cx": 393.85,
+        "cy": 353.17,
+        "w": 216.67,
+        "angle": -0.03903
+      }
+    },
+    "act:eyes.soft": {
+      "mouth": {
+        "cx": 403.42,
+        "cy": 497.22,
+        "w": 170.14,
+        "angle": -0.019
+      },
+      "eyes": {
+        "cx": 396.06,
+        "cy": 350.26,
+        "w": 220.21,
+        "angle": -0.04636
+      }
+    },
+    "act:eyes.wry": {
+      "mouth": {
+        "cx": 405.96,
+        "cy": 498.94,
+        "w": 165.62,
+        "angle": -0.12076
+      },
+      "eyes": {
+        "cx": 395.49,
+        "cy": 352.06,
+        "w": 225.55,
+        "angle": -0.03097
+      }
+    },
+    "act:eyes.wry:alt": {
+      "mouth": {
+        "cx": 400.16,
+        "cy": 501.07,
+        "w": 161.5,
+        "angle": 0.03172
+      },
+      "eyes": {
+        "cx": 394.8,
+        "cy": 354.28,
+        "w": 222.49,
+        "angle": -0.05284
+      }
+    },
+    "act:smile.genuine": {
+      "mouth": {
+        "cx": 403.71,
+        "cy": 486.74,
+        "w": 176.65,
+        "angle": -0.0335
+      },
+      "eyes": {
+        "cx": 394.7,
+        "cy": 354.41,
+        "w": 216.04,
+        "angle": -0.03774
+      }
+    },
+    "act:smile.genuine_50": {
+      "mouth": {
+        "cx": 402.46,
+        "cy": 498.63,
+        "w": 167.71,
+        "angle": -0.03486
+      },
+      "eyes": {
+        "cx": 395.11,
+        "cy": 353.07,
+        "w": 218.93,
+        "angle": -0.0364
+      }
+    },
+    "act:smile.polite": {
+      "mouth": {
+        "cx": 402.01,
+        "cy": 502.67,
+        "w": 164.7,
+        "angle": -0.02458
+      },
+      "eyes": {
+        "cx": 395.24,
+        "cy": 351.15,
+        "w": 222.23,
+        "angle": -0.04127
+      }
+    },
+    "act:smile.corner": {
+      "mouth": {
+        "cx": 404.23,
+        "cy": 504.69,
+        "w": 157.82,
+        "angle": -0.10869
+      },
+      "eyes": {
+        "cx": 394.88,
+        "cy": 352.08,
+        "w": 223.37,
+        "angle": -0.03463
+      }
+    },
+    "act:smile.corner:alt": {
+      "mouth": {
+        "cx": 400.54,
+        "cy": 505.23,
+        "w": 156.06,
+        "angle": 0.01801
+      },
+      "eyes": {
+        "cx": 395.17,
+        "cy": 352.88,
+        "w": 220.48,
+        "angle": -0.04747
+      }
+    },
+    "act:mouth.suppress": {
+      "mouth": {
+        "cx": 402.96,
+        "cy": 501.29,
+        "w": 168.5,
+        "angle": -0.02244
+      },
+      "eyes": {
+        "cx": 395.42,
+        "cy": 353.81,
+        "w": 219.19,
+        "angle": -0.04247
+      }
+    },
+    "act:mouth.resolve": {
+      "mouth": {
+        "cx": 404.52,
+        "cy": 527.58,
+        "w": 134.76,
+        "angle": -0.07082
+      },
+      "eyes": {
+        "cx": 393.98,
+        "cy": 351.25,
+        "w": 219.46,
+        "angle": -0.0348
+      }
+    },
+    "act:mouth.ponder": {
+      "mouth": {
+        "cx": 407.13,
+        "cy": 542.33,
+        "w": 87.67,
+        "angle": -0.05571
+      },
+      "eyes": {
+        "cx": 392.72,
+        "cy": 345.95,
+        "w": 238.86,
+        "angle": -0.02987
+      }
+    },
+    "act:mouth.tuck": {
+      "mouth": {
+        "cx": 404.76,
+        "cy": 522.76,
+        "w": 127.62,
+        "angle": -0.02078
+      },
+      "eyes": {
+        "cx": 397.11,
+        "cy": 349.09,
+        "w": 225.4,
+        "angle": -0.0482
+      }
+    },
+    "act:mouth.doubt": {
+      "mouth": {
+        "cx": 411.2,
+        "cy": 527.13,
+        "w": 131.26,
+        "angle": -0.11008
+      },
+      "eyes": {
+        "cx": 396.37,
+        "cy": 350.84,
+        "w": 226.29,
+        "angle": -0.04631
+      }
+    },
+    "act:mouth.doubt:alt": {
+      "mouth": {
+        "cx": 401.58,
+        "cy": 527.52,
+        "w": 132.55,
+        "angle": -0.01568
+      },
+      "eyes": {
+        "cx": 395.79,
+        "cy": 352.13,
+        "w": 219.17,
+        "angle": -0.04538
+      }
+    },
+    "act:mouth.regret": {
+      "mouth": {
+        "cx": 414.65,
+        "cy": 543.47,
+        "w": 112.03,
+        "angle": -0.08257
+      },
+      "eyes": {
+        "cx": 397.78,
+        "cy": 350.13,
+        "w": 223.89,
+        "angle": -0.06555
+      }
+    },
+    "act:mouth.inhale": {
+      "mouth": {
+        "cx": 404.39,
+        "cy": 528.25,
+        "w": 132.02,
+        "angle": -0.06078
+      },
+      "eyes": {
+        "cx": 395.66,
+        "cy": 351.55,
+        "w": 223.08,
+        "angle": -0.0485
+      }
+    },
+    "act:mouth.inhale_50": {
+      "mouth": {
+        "cx": 402.81,
+        "cy": 521.3,
+        "w": 142.18,
+        "angle": -0.03042
+      },
+      "eyes": {
+        "cx": 395.18,
+        "cy": 352.83,
+        "w": 222.1,
+        "angle": -0.04599
+      }
+    },
+    "act:mouth.exhale": {
+      "mouth": {
+        "cx": 403.89,
+        "cy": 554.04,
+        "w": 77.7,
+        "angle": -0.03981
+      },
+      "eyes": {
+        "cx": 396.93,
+        "cy": 350.71,
+        "w": 223.1,
+        "angle": -0.0489
+      }
+    },
+    "act:mouth.exhale_50": {
+      "mouth": {
+        "cx": 403.19,
+        "cy": 538.04,
+        "w": 111.89,
+        "angle": -0.04816
+      },
+      "eyes": {
+        "cx": 395.88,
+        "cy": 352.21,
+        "w": 221.52,
+        "angle": -0.04338
+      }
+    },
+    "act:mouth.tense": {
+      "mouth": {
+        "cx": 401.25,
+        "cy": 524.02,
+        "w": 140.71,
+        "angle": -0.01103
+      },
+      "eyes": {
+        "cx": 394.23,
+        "cy": 350.22,
+        "w": 217.56,
+        "angle": -0.04005
+      }
+    },
+    "act:mouth.shift": {
+      "mouth": {
+        "cx": 414.44,
+        "cy": 534.66,
+        "w": 113.92,
+        "angle": -0.17328
+      },
+      "eyes": {
+        "cx": 395.0,
+        "cy": 352.18,
+        "w": 222.09,
+        "angle": -0.03061
+      }
+    },
+    "act:nose.wrinkle": {
+      "mouth": {
+        "cx": 404.5,
+        "cy": 520.72,
+        "w": 150.01,
+        "angle": -0.02057
+      },
+      "eyes": {
+        "cx": 395.68,
+        "cy": 356.33,
+        "w": 220.07,
+        "angle": -0.06177
+      }
+    },
+    "act:nose.wrinkle_50": {
+      "mouth": {
+        "cx": 403.62,
+        "cy": 518.55,
+        "w": 150.51,
+        "angle": -0.02626
+      },
+      "eyes": {
+        "cx": 394.85,
+        "cy": 353.71,
+        "w": 217.61,
+        "angle": -0.04972
+      }
+    },
+    "act:nose.sceptical": {
+      "mouth": {
+        "cx": 406.34,
+        "cy": 524.12,
+        "w": 155.26,
+        "angle": -0.11156
+      },
+      "eyes": {
+        "cx": 395.67,
+        "cy": 351.74,
+        "w": 221.46,
+        "angle": -0.05238
+      }
+    },
+    "act:nose.sceptical:alt": {
+      "mouth": {
+        "cx": 402.19,
+        "cy": 525.17,
+        "w": 150.13,
+        "angle": 0.03096
+      },
+      "eyes": {
+        "cx": 395.22,
+        "cy": 352.87,
+        "w": 219.01,
+        "angle": -0.04993
+      }
+    },
+    "act:jaw.drop": {
+      "mouth": {
+        "cx": 407.03,
+        "cy": 555.08,
+        "w": 112.61,
+        "angle": -0.06111
+      },
+      "eyes": {
+        "cx": 395.9,
+        "cy": 348.33,
+        "w": 222.52,
+        "angle": -0.05112
+      }
+    },
+    "act:jaw.drop_50": {
+      "mouth": {
+        "cx": 405.7,
+        "cy": 533.51,
+        "w": 123.38,
+        "angle": -0.05256
+      },
+      "eyes": {
+        "cx": 395.24,
+        "cy": 350.32,
+        "w": 222.24,
+        "angle": -0.05061
+      }
+    },
+    "act:blink": {
+      "mouth": {
+        "cx": 402.01,
+        "cy": 513.96,
+        "w": 148.71,
+        "angle": -0.01884
+      },
+      "eyes": {
+        "cx": 395.31,
+        "cy": 369.35,
+        "w": 230.41,
+        "angle": -0.03087
+      }
+    },
+    "act:wink": {
+      "mouth": {
+        "cx": 403.79,
+        "cy": 497.73,
+        "w": 168.62,
+        "angle": -0.09277
+      },
+      "eyes": {
+        "cx": 398.14,
+        "cy": 362.61,
+        "w": 223.05,
+        "angle": 0.04687
+      }
+    },
+    "act:wink_50": {
+      "mouth": {
+        "cx": 402.03,
+        "cy": 506.08,
+        "w": 160.44,
+        "angle": -0.06987
+      },
+      "eyes": {
+        "cx": 396.9,
+        "cy": 358.7,
+        "w": 225.11,
+        "angle": 0.00417
+      }
+    },
+    "act:wink:alt": {
+      "mouth": {
+        "cx": 398.8,
+        "cy": 501.32,
+        "w": 161.81,
+        "angle": 0.03
+      },
+      "eyes": {
+        "cx": 390.56,
+        "cy": 359.87,
+        "w": 221.59,
+        "angle": -0.08909
+      }
+    },
+    "act:wink:alt_50": {
+      "mouth": {
+        "cx": 400.15,
+        "cy": 508.98,
+        "w": 156.5,
+        "angle": 0.01516
+      },
+      "eyes": {
+        "cx": 391.96,
+        "cy": 358.07,
+        "w": 228.13,
+        "angle": -0.08171
+      }
+    },
+    "act:gaze.micro": {
+      "mouth": {
+        "cx": 401.92,
+        "cy": 513.74,
+        "w": 151.37,
+        "angle": -0.02738
+      },
+      "eyes": {
+        "cx": 391.45,
+        "cy": 351.92,
+        "w": 226.95,
+        "angle": -0.03121
+      }
+    },
+    "act:gaze.aside": {
+      "mouth": {
+        "cx": 403.28,
+        "cy": 515.42,
+        "w": 151.8,
+        "angle": -0.03239
+      },
+      "eyes": {
+        "cx": 387.27,
+        "cy": 351.7,
+        "w": 239.59,
+        "angle": -0.03409
+      }
+    },
+    "act:gaze.aside_50": {
+      "mouth": {
+        "cx": 401.47,
+        "cy": 513.96,
+        "w": 150.81,
+        "angle": -0.01711
+      },
+      "eyes": {
+        "cx": 390.82,
+        "cy": 351.47,
+        "w": 231.94,
+        "angle": -0.03059
+      }
+    },
+    "act:gaze.aside:alt": {
+      "mouth": {
+        "cx": 402.66,
+        "cy": 513.37,
+        "w": 155.89,
+        "angle": -0.03125
+      },
+      "eyes": {
+        "cx": 400.91,
+        "cy": 351.66,
+        "w": 224.21,
+        "angle": -0.03461
+      }
+    },
+    "act:gaze.aside:alt_50": {
+      "mouth": {
+        "cx": 401.37,
+        "cy": 513.4,
+        "w": 152.05,
+        "angle": -0.02014
+      },
+      "eyes": {
+        "cx": 397.4,
+        "cy": 352.73,
+        "w": 222.56,
+        "angle": -0.03527
+      }
+    },
+    "act:gaze.notes": {
+      "mouth": {
+        "cx": 402.85,
+        "cy": 513.01,
+        "w": 151.5,
+        "angle": -0.03173
+      },
+      "eyes": {
+        "cx": 388.47,
+        "cy": 358.58,
+        "w": 223.03,
+        "angle": -0.04183
+      }
+    },
+    "act:gaze.notes_50": {
+      "mouth": {
+        "cx": 401.7,
+        "cy": 513.38,
+        "w": 150.2,
+        "angle": -0.02902
+      },
+      "eyes": {
+        "cx": 391.86,
+        "cy": 355.85,
+        "w": 224.82,
+        "angle": -0.04256
+      }
+    },
+    "act:gaze.notes:alt": {
+      "mouth": {
+        "cx": 401.1,
+        "cy": 510.6,
+        "w": 158.06,
+        "angle": -0.03902
+      },
+      "eyes": {
+        "cx": 401.53,
+        "cy": 359.05,
+        "w": 216.57,
+        "angle": -0.03647
+      }
+    },
+    "act:gaze.notes:alt_50": {
+      "mouth": {
+        "cx": 402.17,
+        "cy": 512.14,
+        "w": 152.82,
+        "angle": -0.02116
+      },
+      "eyes": {
+        "cx": 398.26,
+        "cy": 356.16,
+        "w": 215.63,
+        "angle": -0.04173
+      }
+    },
+    "act:gaze.recall": {
+      "mouth": {
+        "cx": 403.94,
+        "cy": 513.0,
+        "w": 154.54,
+        "angle": -0.02496
+      },
+      "eyes": {
+        "cx": 389.7,
+        "cy": 350.91,
+        "w": 234.8,
+        "angle": -0.03008
+      }
+    },
+    "act:gaze.recall_50": {
+      "mouth": {
+        "cx": 401.99,
+        "cy": 512.98,
+        "w": 154.1,
+        "angle": -0.01427
+      },
+      "eyes": {
+        "cx": 391.43,
+        "cy": 350.02,
+        "w": 235.15,
+        "angle": -0.0208
+      }
+    },
+    "act:gaze.recall:alt": {
+      "mouth": {
+        "cx": 402.51,
+        "cy": 511.02,
+        "w": 158.21,
+        "angle": -0.03297
+      },
+      "eyes": {
+        "cx": 399.12,
+        "cy": 349.15,
+        "w": 223.81,
+        "angle": -0.02049
+      }
+    },
+    "act:gaze.recall:alt_50": {
+      "mouth": {
+        "cx": 401.74,
+        "cy": 512.44,
+        "w": 155.4,
+        "angle": -0.02224
+      },
+      "eyes": {
+        "cx": 396.09,
+        "cy": 350.19,
+        "w": 222.61,
+        "angle": -0.03822
+      }
+    },
+    "act:gaze.lower": {
+      "mouth": {
+        "cx": 405.37,
+        "cy": 510.45,
+        "w": 152.38,
+        "angle": -0.03295
+      },
+      "eyes": {
+        "cx": 398.23,
+        "cy": 359.82,
+        "w": 212.86,
+        "angle": -0.05332
+      }
+    },
+    "act:gaze.up": {
+      "mouth": {
+        "cx": 403.39,
+        "cy": 512.57,
+        "w": 154.75,
+        "angle": -0.03172
+      },
+      "eyes": {
+        "cx": 394.79,
+        "cy": 347.43,
+        "w": 229.17,
+        "angle": -0.03004
+      }
+    },
+    "act:gaze.up_50": {
+      "mouth": {
+        "cx": 402.98,
+        "cy": 513.2,
+        "w": 152.13,
+        "angle": -0.02099
+      },
+      "eyes": {
+        "cx": 395.73,
+        "cy": 350.19,
+        "w": 223.84,
+        "angle": -0.03679
+      }
+    },
+    "act:gaze.check": {
+      "mouth": {
+        "cx": 402.72,
+        "cy": 513.33,
+        "w": 154.69,
+        "angle": -0.02334
+      },
+      "eyes": {
+        "cx": 402.85,
+        "cy": 354.24,
+        "w": 223.71,
+        "angle": -0.03414
+      }
+    },
+    "act:gaze.return": {
+      "mouth": {
+        "cx": 402.96,
+        "cy": 516.09,
+        "w": 148.26,
+        "angle": -0.03602
+      },
+      "eyes": {
+        "cx": 394.65,
+        "cy": 353.24,
+        "w": 223.19,
+        "angle": -0.03915
+      }
+    },
+    "act:head.nod": {
+      "mouth": {
+        "cx": 407.94,
+        "cy": 523.31,
+        "w": 138.57,
+        "angle": -0.09792
+      },
+      "eyes": {
+        "cx": 393.85,
+        "cy": 367.48,
+        "w": 222.27,
+        "angle": -0.06592
+      }
+    },
+    "act:head.confirm": {
+      "mouth": {
+        "cx": 404.26,
+        "cy": 521.29,
+        "w": 140.73,
+        "angle": -0.06123
+      },
+      "eyes": {
+        "cx": 393.72,
+        "cy": 359.48,
+        "w": 219.46,
+        "angle": -0.04241
+      }
+    },
+    "act:head.no": {
+      "mouth": {
+        "cx": 374.09,
+        "cy": 511.43,
+        "w": 134.4,
+        "angle": 0.11959
+      },
+      "eyes": {
+        "cx": 386.46,
+        "cy": 350.24,
+        "w": 210.97,
+        "angle": 0.11204
+      }
+    },
+    "act:head.tilt": {
+      "mouth": {
+        "cx": 450.12,
+        "cy": 500.66,
+        "w": 141.11,
+        "angle": -0.39191
+      },
+      "eyes": {
+        "cx": 383.21,
+        "cy": 352.52,
+        "w": 219.98,
+        "angle": -0.42799
+      }
+    },
+    "act:head.tilt:alt": {
+      "mouth": {
+        "cx": 352.75,
+        "cy": 510.72,
+        "w": 137.15,
+        "angle": 0.29896
+      },
+      "eyes": {
+        "cx": 408.11,
+        "cy": 355.8,
+        "w": 216.38,
+        "angle": 0.35716
+      }
+    },
+    "act:head.turn": {
+      "mouth": {
+        "cx": 444.98,
+        "cy": 496.05,
+        "w": 109.67,
+        "angle": -0.20111
+      },
+      "eyes": {
+        "cx": 419.81,
+        "cy": 341.93,
+        "w": 184.48,
+        "angle": -0.11065
+      }
+    },
+    "act:head.turn:alt": {
+      "mouth": {
+        "cx": 355.18,
+        "cy": 499.79,
+        "w": 113.06,
+        "angle": 0.05644
+      },
+      "eyes": {
+        "cx": 373.37,
+        "cy": 343.28,
+        "w": 161.49,
+        "angle": 0.00796
+      }
+    },
+    "act:head.lift": {
+      "mouth": {
+        "cx": 409.13,
+        "cy": 480.56,
+        "w": 160.87,
+        "angle": -0.01875
+      },
+      "eyes": {
+        "cx": 396.24,
+        "cy": 335.4,
+        "w": 228.15,
+        "angle": -0.03507
+      }
+    },
+    "act:head.recoil": {
+      "mouth": {
+        "cx": 422.87,
+        "cy": 521.39,
+        "w": 138.36,
+        "angle": -0.16199
+      },
+      "eyes": {
+        "cx": 396.43,
+        "cy": 345.69,
+        "w": 226.87,
+        "angle": -0.16501
+      }
+    },
+    "act:head.bow": {
+      "mouth": {
+        "cx": 406.95,
+        "cy": 504.8,
+        "w": 122.09,
+        "angle": -0.09136
+      },
+      "eyes": {
+        "cx": 398.49,
+        "cy": 397.51,
+        "w": 229.81,
+        "angle": -0.09362
+      }
+    },
+    "act:head.punctuate": {
+      "mouth": {
+        "cx": 428.47,
+        "cy": 515.27,
+        "w": 143.68,
+        "angle": -0.22835
+      },
+      "eyes": {
+        "cx": 389.13,
+        "cy": 360.97,
+        "w": 223.03,
+        "angle": -0.2317
+      }
+    },
+    "act:head.weigh": {
+      "mouth": {
+        "cx": 438.56,
+        "cy": 508.3,
+        "w": 133.41,
+        "angle": -0.34818
+      },
+      "eyes": {
+        "cx": 377.8,
+        "cy": 373.99,
+        "w": 208.11,
+        "angle": -0.40702
+      }
+    },
+    "act:torso.engage": {
+      "mouth": {
+        "cx": 407.3,
+        "cy": 522.35,
+        "w": 153.31,
+        "angle": -0.06459
+      },
+      "eyes": {
+        "cx": 392.26,
+        "cy": 353.54,
+        "w": 232.33,
+        "angle": -0.06875
+      }
+    },
+    "act:torso.settle": {
+      "mouth": {
+        "cx": 408.36,
+        "cy": 503.05,
+        "w": 151.25,
+        "angle": -0.08645
+      },
+      "eyes": {
+        "cx": 392.95,
+        "cy": 353.58,
+        "w": 214.64,
+        "angle": -0.08067
+      }
+    },
+    "act:torso.shift": {
+      "mouth": {
+        "cx": 407.55,
+        "cy": 504.53,
+        "w": 153.22,
+        "angle": -0.05496
+      },
+      "eyes": {
+        "cx": 396.51,
+        "cy": 351.49,
+        "w": 224.61,
+        "angle": -0.06186
+      }
+    },
+    "act:torso.shift:alt": {
+      "mouth": {
+        "cx": 399.41,
+        "cy": 503.77,
+        "w": 155.6,
+        "angle": 0.01309
+      },
+      "eyes": {
+        "cx": 396.49,
+        "cy": 353.65,
+        "w": 223.63,
+        "angle": -0.01008
+      }
+    },
+    "act:torso.address": {
+      "mouth": {
+        "cx": 383.04,
+        "cy": 502.74,
+        "w": 133.29,
+        "angle": 0.00469
+      },
+      "eyes": {
+        "cx": 377.94,
+        "cy": 350.69,
+        "w": 194.83,
+        "angle": -1e-05
+      }
+    },
+    "act:torso.address:alt": {
+      "mouth": {
+        "cx": 421.76,
+        "cy": 503.52,
+        "w": 135.47,
+        "angle": -0.10917
+      },
+      "eyes": {
+        "cx": 414.51,
+        "cy": 350.96,
+        "w": 206.57,
+        "angle": -0.08375
+      }
+    },
+    "act:shoulder.shrug": {
+      "mouth": {
+        "cx": 401.76,
+        "cy": 495.91,
+        "w": 171.25,
+        "angle": -0.03246
+      },
+      "eyes": {
+        "cx": 395.87,
+        "cy": 350.6,
+        "w": 225.14,
+        "angle": -0.0525
+      }
+    },
+    "act:shoulder.one": {
+      "mouth": {
+        "cx": 426.68,
+        "cy": 505.38,
+        "w": 149.89,
+        "angle": -0.21289
+      },
+      "eyes": {
+        "cx": 385.94,
+        "cy": 355.53,
+        "w": 221.95,
+        "angle": -0.27474
+      }
+    },
+    "act:shoulder.one:alt": {
+      "mouth": {
+        "cx": 375.32,
+        "cy": 510.35,
+        "w": 147.95,
+        "angle": 0.1713
+      },
+      "eyes": {
+        "cx": 405.89,
+        "cy": 358.82,
+        "w": 216.65,
+        "angle": 0.20802
+      }
+    },
+    "act:shoulder.breathe": {
+      "mouth": {
+        "cx": 407.36,
+        "cy": 507.83,
+        "w": 152.49,
+        "angle": -0.07168
+      },
+      "eyes": {
+        "cx": 396.44,
+        "cy": 345.28,
+        "w": 222.95,
+        "angle": -0.05971
+      }
+    },
+    "act:shoulder.guard": {
+      "mouth": {
+        "cx": 408.9,
+        "cy": 528.19,
+        "w": 142.24,
+        "angle": -0.12459
+      },
+      "eyes": {
+        "cx": 392.62,
+        "cy": 360.08,
+        "w": 219.63,
+        "angle": -0.06703
+      }
+    }
+  },
+  "emotions": {
+    "calm": {
+      "full": "frames/emo_calm.webp"
+    },
+    "irony": {
+      "full": "frames/emo_irony.webp",
+      "mid": "frames/emo_irony_50.webp"
+    },
+    "laughter": {
+      "full": "frames/emo_laughter.webp",
+      "mid": "frames/emo_laughter_50.webp"
+    },
+    "concentration": {
+      "full": "frames/emo_concentration.webp",
+      "mid": "frames/emo_concentration_50.webp"
+    },
+    "empathy": {
+      "full": "frames/emo_empathy.webp",
+      "mid": "frames/emo_empathy_50.webp"
+    },
+    "surprise": {
+      "full": "frames/emo_surprise.webp",
+      "mid": "frames/emo_surprise_50.webp"
+    }
+  },
+  "actions": {
+    "brow.flash": {
+      "num": 1,
+      "id": "brow.flash",
+      "labelRu": "Акцент",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.55,
+      "frame": "frames/act_01_brow_flash.webp"
+    },
+    "brow.arch": {
+      "num": 2,
+      "id": "brow.arch",
+      "labelRu": "Вопрос",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.1,
+      "frame": "frames/act_02_brow_arch.webp",
+      "frameMid": "frames/act_02_brow_arch_50.webp",
+      "frameAlt": "frames/act_02_brow_arch_alt.webp",
+      "frameAltMid": "frames/act_02_brow_arch_alt_50.webp"
+    },
+    "brow.knit": {
+      "num": 3,
+      "id": "brow.knit",
+      "labelRu": "Сосредоточенность",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.35,
+      "frame": "frames/act_03_brow_knit.webp",
+      "frameMid": "frames/act_03_brow_knit_50.webp"
+    },
+    "brow.concern": {
+      "num": 4,
+      "id": "brow.concern",
+      "labelRu": "Сочувствие",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.35,
+      "frame": "frames/act_04_brow_concern.webp"
+    },
+    "brow.puzzle": {
+      "num": 5,
+      "id": "brow.puzzle",
+      "labelRu": "Недоумение",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.2,
+      "frame": "frames/act_05_brow_puzzle.webp",
+      "frameMid": "frames/act_05_brow_puzzle_50.webp",
+      "frameAlt": "frames/act_05_brow_puzzle_alt.webp",
+      "frameAltMid": "frames/act_05_brow_puzzle_alt_50.webp"
+    },
+    "eyes.open": {
+      "num": 6,
+      "id": "eyes.open",
+      "labelRu": "Удивление",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.95,
+      "frame": "frames/act_06_eyes_open.webp",
+      "frameMid": "frames/act_06_eyes_open_50.webp"
+    },
+    "eyes.inspect": {
+      "num": 7,
+      "id": "eyes.inspect",
+      "labelRu": "Пристальный взгляд",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_07_eyes_inspect.webp"
+    },
+    "eyes.soft": {
+      "num": 8,
+      "id": "eyes.soft",
+      "labelRu": "Тёплый взгляд",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.3,
+      "frame": "frames/act_08_eyes_soft.webp"
+    },
+    "eyes.wry": {
+      "num": 9,
+      "id": "eyes.wry",
+      "labelRu": "Ирония",
+      "category": "brows_eyes",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_09_eyes_wry.webp",
+      "frameAlt": "frames/act_09_eyes_wry_alt.webp"
+    },
+    "smile.genuine": {
+      "num": 10,
+      "id": "smile.genuine",
+      "labelRu": "Искренняя улыбка",
+      "category": "smile_lips",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.4,
+      "frame": "frames/act_10_smile_genuine.webp",
+      "frameMid": "frames/act_10_smile_genuine_50.webp"
+    },
+    "smile.polite": {
+      "num": 11,
+      "id": "smile.polite",
+      "labelRu": "Вежливая улыбка",
+      "category": "smile_lips",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.2,
+      "frame": "frames/act_11_smile_polite.webp"
+    },
+    "smile.corner": {
+      "num": 12,
+      "id": "smile.corner",
+      "labelRu": "Полуулыбка",
+      "category": "smile_lips",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.2,
+      "frame": "frames/act_12_smile_corner.webp",
+      "frameAlt": "frames/act_12_smile_corner_alt.webp"
+    },
+    "mouth.suppress": {
+      "num": 13,
+      "id": "mouth.suppress",
+      "labelRu": "Сдержанный смех",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.25,
+      "frame": "frames/act_13_mouth_suppress.webp"
+    },
+    "mouth.resolve": {
+      "num": 14,
+      "id": "mouth.resolve",
+      "labelRu": "Решимость",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.1,
+      "frame": "frames/act_14_mouth_resolve.webp"
+    },
+    "mouth.ponder": {
+      "num": 15,
+      "id": "mouth.ponder",
+      "labelRu": "Раздумье",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.3,
+      "frame": "frames/act_15_mouth_ponder.webp"
+    },
+    "mouth.tuck": {
+      "num": 16,
+      "id": "mouth.tuck",
+      "labelRu": "Замешательство",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.15,
+      "frame": "frames/act_16_mouth_tuck.webp"
+    },
+    "mouth.doubt": {
+      "num": 17,
+      "id": "mouth.doubt",
+      "labelRu": "Сомнение",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.2,
+      "frame": "frames/act_17_mouth_doubt.webp",
+      "frameAlt": "frames/act_17_mouth_doubt_alt.webp"
+    },
+    "mouth.regret": {
+      "num": 18,
+      "id": "mouth.regret",
+      "labelRu": "Сожаление",
+      "category": "smile_lips",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.35,
+      "frame": "frames/act_18_mouth_regret.webp"
+    },
+    "mouth.inhale": {
+      "num": 19,
+      "id": "mouth.inhale",
+      "labelRu": "Вдох",
+      "category": "breath_nose",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 0.8,
+      "frame": "frames/act_19_mouth_inhale.webp",
+      "frameMid": "frames/act_19_mouth_inhale_50.webp"
+    },
+    "mouth.exhale": {
+      "num": 20,
+      "id": "mouth.exhale",
+      "labelRu": "Выдох",
+      "category": "breath_nose",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.05,
+      "frame": "frames/act_20_mouth_exhale.webp",
+      "frameMid": "frames/act_20_mouth_exhale_50.webp"
+    },
+    "mouth.tense": {
+      "num": 21,
+      "id": "mouth.tense",
+      "labelRu": "Напряжение",
+      "category": "breath_nose",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.1,
+      "frame": "frames/act_21_mouth_tense.webp"
+    },
+    "mouth.shift": {
+      "num": 22,
+      "id": "mouth.shift",
+      "labelRu": "Неуверенность",
+      "category": "breath_nose",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.15,
+      "frame": "frames/act_22_mouth_shift.webp"
+    },
+    "nose.wrinkle": {
+      "num": 23,
+      "id": "nose.wrinkle",
+      "labelRu": "Отвращение",
+      "category": "breath_nose",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.05,
+      "frame": "frames/act_23_nose_wrinkle.webp",
+      "frameMid": "frames/act_23_nose_wrinkle_50.webp"
+    },
+    "nose.sceptical": {
+      "num": 24,
+      "id": "nose.sceptical",
+      "labelRu": "Скепсис",
+      "category": "breath_nose",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.15,
+      "frame": "frames/act_24_nose_sceptical.webp",
+      "frameAlt": "frames/act_24_nose_sceptical_alt.webp"
+    },
+    "jaw.drop": {
+      "num": 25,
+      "id": "jaw.drop",
+      "labelRu": "Изумление",
+      "category": "breath_nose",
+      "inSpeech": false,
+      "outOfSpeechOnly": true,
+      "duration": 1.1,
+      "frame": "frames/act_25_jaw_drop.webp",
+      "frameMid": "frames/act_25_jaw_drop_50.webp"
+    },
+    "blink": {
+      "num": 26,
+      "id": "blink",
+      "labelRu": "Моргание",
+      "category": "breath_nose",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.22,
+      "frame": "frames/act_26_blink.webp"
+    },
+    "wink": {
+      "num": 27,
+      "id": "wink",
+      "labelRu": "Подмигивание",
+      "category": "breath_nose",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.75,
+      "frame": "frames/act_27_wink.webp",
+      "frameMid": "frames/act_27_wink_50.webp",
+      "frameAlt": "frames/act_27_wink_alt.webp",
+      "frameAltMid": "frames/act_27_wink_alt_50.webp"
+    },
+    "gaze.micro": {
+      "num": 28,
+      "id": "gaze.micro",
+      "labelRu": "Микровзгляд",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.9,
+      "frame": "frames/act_28_gaze_micro.webp"
+    },
+    "gaze.aside": {
+      "num": 29,
+      "id": "gaze.aside",
+      "labelRu": "В сторону",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.05,
+      "frame": "frames/act_29_gaze_aside.webp",
+      "frameMid": "frames/act_29_gaze_aside_50.webp",
+      "frameAlt": "frames/act_29_gaze_aside_alt.webp",
+      "frameAltMid": "frames/act_29_gaze_aside_alt_50.webp"
+    },
+    "gaze.notes": {
+      "num": 30,
+      "id": "gaze.notes",
+      "labelRu": "На заметки",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.15,
+      "frame": "frames/act_30_gaze_notes.webp",
+      "frameMid": "frames/act_30_gaze_notes_50.webp",
+      "frameAlt": "frames/act_30_gaze_notes_alt.webp",
+      "frameAltMid": "frames/act_30_gaze_notes_alt_50.webp"
+    },
+    "gaze.recall": {
+      "num": 31,
+      "id": "gaze.recall",
+      "labelRu": "Воспоминание",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_31_gaze_recall.webp",
+      "frameMid": "frames/act_31_gaze_recall_50.webp",
+      "frameAlt": "frames/act_31_gaze_recall_alt.webp",
+      "frameAltMid": "frames/act_31_gaze_recall_alt_50.webp"
+    },
+    "gaze.lower": {
+      "num": 32,
+      "id": "gaze.lower",
+      "labelRu": "Вниз",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.05,
+      "frame": "frames/act_32_gaze_lower.webp"
+    },
+    "gaze.up": {
+      "num": 33,
+      "id": "gaze.up",
+      "labelRu": "Поиск мысли",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.15,
+      "frame": "frames/act_33_gaze_up.webp",
+      "frameMid": "frames/act_33_gaze_up_50.webp"
+    },
+    "gaze.check": {
+      "num": 34,
+      "id": "gaze.check",
+      "labelRu": "Беглая проверка",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.65,
+      "frame": "frames/act_34_gaze_check.webp"
+    },
+    "gaze.return": {
+      "num": 35,
+      "id": "gaze.return",
+      "labelRu": "Возврат внимания",
+      "category": "gaze",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.45,
+      "frame": "frames/act_35_gaze_return.webp"
+    },
+    "head.nod": {
+      "num": 36,
+      "id": "head.nod",
+      "labelRu": "Кивок",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.62,
+      "frame": "frames/act_36_head_nod.webp"
+    },
+    "head.confirm": {
+      "num": 37,
+      "id": "head.confirm",
+      "labelRu": "Подтверждение",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.95,
+      "frame": "frames/act_37_head_confirm.webp"
+    },
+    "head.no": {
+      "num": 38,
+      "id": "head.no",
+      "labelRu": "Отрицание",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.9,
+      "frame": "frames/act_38_head_no.webp"
+    },
+    "head.tilt": {
+      "num": 39,
+      "id": "head.tilt",
+      "labelRu": "Интерес",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_39_head_tilt.webp",
+      "frameAlt": "frames/act_39_head_tilt_alt.webp"
+    },
+    "head.turn": {
+      "num": 40,
+      "id": "head.turn",
+      "labelRu": "Поворот",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.15,
+      "frame": "frames/act_40_head_turn.webp",
+      "frameAlt": "frames/act_40_head_turn_alt.webp"
+    },
+    "head.lift": {
+      "num": 41,
+      "id": "head.lift",
+      "labelRu": "Готовность ответить",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.9,
+      "frame": "frames/act_41_head_lift.webp"
+    },
+    "head.recoil": {
+      "num": 42,
+      "id": "head.recoil",
+      "labelRu": "Неожиданность",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.85,
+      "frame": "frames/act_42_head_recoil.webp"
+    },
+    "head.bow": {
+      "num": 43,
+      "id": "head.bow",
+      "labelRu": "Поклон",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.2,
+      "frame": "frames/act_43_head_bow.webp"
+    },
+    "head.punctuate": {
+      "num": 44,
+      "id": "head.punctuate",
+      "labelRu": "Ударное слово",
+      "category": "head",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 0.5,
+      "frame": "frames/act_44_head_punctuate.webp"
+    },
+    "head.weigh": {
+      "num": 45,
+      "id": "head.weigh",
+      "labelRu": "Взвешивание",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.4,
+      "frame": "frames/act_45_head_weigh.webp"
+    },
+    "torso.engage": {
+      "num": 46,
+      "id": "torso.engage",
+      "labelRu": "Вовлечённость",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.35,
+      "frame": "frames/act_46_torso_engage.webp"
+    },
+    "torso.settle": {
+      "num": 47,
+      "id": "torso.settle",
+      "labelRu": "Расслабление",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.4,
+      "frame": "frames/act_47_torso_settle.webp"
+    },
+    "torso.shift": {
+      "num": 48,
+      "id": "torso.shift",
+      "labelRu": "Смена позы",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_48_torso_shift.webp",
+      "frameAlt": "frames/act_48_torso_shift_alt.webp"
+    },
+    "torso.address": {
+      "num": 49,
+      "id": "torso.address",
+      "labelRu": "Обращение в сторону",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.25,
+      "frame": "frames/act_49_torso_address.webp",
+      "frameAlt": "frames/act_49_torso_address_alt.webp"
+    },
+    "shoulder.shrug": {
+      "num": 50,
+      "id": "shoulder.shrug",
+      "labelRu": "Пожатие плечами",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.15,
+      "frame": "frames/act_50_shoulder_shrug.webp"
+    },
+    "shoulder.one": {
+      "num": 51,
+      "id": "shoulder.one",
+      "labelRu": "«Возможно»",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.2,
+      "frame": "frames/act_51_shoulder_one.webp",
+      "frameAlt": "frames/act_51_shoulder_one_alt.webp"
+    },
+    "shoulder.breathe": {
+      "num": 52,
+      "id": "shoulder.breathe",
+      "labelRu": "Спокойное дыхание",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 2.2,
+      "frame": "frames/act_52_shoulder_breathe.webp"
+    },
+    "shoulder.guard": {
+      "num": 53,
+      "id": "shoulder.guard",
+      "labelRu": "Скованность",
+      "category": "torso_shoulders",
+      "inSpeech": true,
+      "outOfSpeechOnly": false,
+      "duration": 1.35,
+      "frame": "frames/act_53_shoulder_guard.webp"
+    }
+  },
+  "visemeBox": {
+    "x": 218,
+    "y": 407,
+    "w": 368,
+    "h": 256,
+    "anchor": {
+      "cx": 402.12,
+      "cy": 514.82,
+      "w": 146.69,
+      "angle": -0.00897
+    }
+  },
+  "eyeBox": {
+    "x": 187,
+    "y": 261,
+    "w": 416,
+    "h": 184,
+    "anchor": {
+      "cx": 395.24,
+      "cy": 352.79,
+      "w": 221.27,
+      "angle": -0.03818
+    }
+  },
+  "visemes": {
+    "neutral": {
+      "rest": "visemes/neutral_rest.webp",
+      "PBM": "visemes/neutral_PBM.webp",
+      "A": "visemes/neutral_A.webp",
+      "O": "visemes/neutral_O.webp",
+      "U": "visemes/neutral_U.webp",
+      "E": "visemes/neutral_E.webp",
+      "IY": "visemes/neutral_IY.webp",
+      "FV": "visemes/neutral_FV.webp",
+      "SHZH": "visemes/neutral_SHZH.webp",
+      "SZC": "visemes/neutral_SZC.webp",
+      "TDNL": "visemes/neutral_TDNL.webp",
+      "R": "visemes/neutral_R.webp",
+      "KGH": "visemes/neutral_KGH.webp"
+    },
+    "warm": {
+      "rest": "visemes/warm_rest.webp",
+      "PBM": "visemes/warm_PBM.webp",
+      "A": "visemes/warm_A.webp",
+      "O": "visemes/warm_O.webp",
+      "U": "visemes/warm_U.webp",
+      "E": "visemes/warm_E.webp",
+      "IY": "visemes/warm_IY.webp",
+      "FV": "visemes/warm_FV.webp",
+      "SHZH": "visemes/warm_SHZH.webp",
+      "SZC": "visemes/warm_SZC.webp",
+      "TDNL": "visemes/warm_TDNL.webp",
+      "R": "visemes/warm_R.webp",
+      "KGH": "visemes/warm_KGH.webp"
+    },
+    "irony": {
+      "rest": "visemes/irony_rest.webp",
+      "PBM": "visemes/irony_PBM.webp",
+      "A": "visemes/irony_A.webp",
+      "O": "visemes/irony_O.webp",
+      "U": "visemes/irony_U.webp",
+      "E": "visemes/irony_E.webp",
+      "IY": "visemes/irony_IY.webp",
+      "FV": "visemes/irony_FV.webp",
+      "SHZH": "visemes/irony_SHZH.webp",
+      "SZC": "visemes/irony_SZC.webp",
+      "TDNL": "visemes/irony_TDNL.webp",
+      "R": "visemes/irony_R.webp",
+      "KGH": "visemes/irony_KGH.webp"
+    },
+    "serious": {
+      "rest": "visemes/serious_rest.webp",
+      "PBM": "visemes/serious_PBM.webp",
+      "A": "visemes/serious_A.webp",
+      "O": "visemes/serious_O.webp",
+      "U": "visemes/serious_U.webp",
+      "E": "visemes/serious_E.webp",
+      "IY": "visemes/serious_IY.webp",
+      "FV": "visemes/serious_FV.webp",
+      "SHZH": "visemes/serious_SHZH.webp",
+      "SZC": "visemes/serious_SZC.webp",
+      "TDNL": "visemes/serious_TDNL.webp",
+      "R": "visemes/serious_R.webp",
+      "KGH": "visemes/serious_KGH.webp"
+    }
+  },
+  "eyes": {
+    "neutral": "eyes/neutral.webp",
+    "blink_half": "eyes/blink_half.webp",
+    "blink_full": "eyes/blink_full.webp",
+    "gaze_right": "eyes/gaze_right.webp",
+    "gaze_left": "eyes/gaze_left.webp",
+    "gaze_up": "eyes/gaze_up.webp",
+    "gaze_down": "eyes/gaze_down.webp",
+    "gaze_up_right": "eyes/gaze_up_right.webp",
+    "gaze_up_left": "eyes/gaze_up_left.webp"
+  },
+  "eyesByEmotion": {
+    "neutral": {
+      "blink_half": "eyes/blink_half.webp",
+      "blink_full": "eyes/blink_full.webp",
+      "gaze_right": "eyes/gaze_right.webp",
+      "gaze_left": "eyes/gaze_left.webp",
+      "gaze_up": "eyes/gaze_up.webp",
+      "gaze_down": "eyes/gaze_down.webp",
+      "gaze_up_right": "eyes/gaze_up_right.webp",
+      "gaze_up_left": "eyes/gaze_up_left.webp"
+    },
+    "calm": {
+      "blink_half": "eyes/calm_blink_half.webp",
+      "blink_full": "eyes/calm_blink_full.webp",
+      "gaze_right": "eyes/calm_gaze_right.webp",
+      "gaze_left": "eyes/calm_gaze_left.webp",
+      "gaze_up": "eyes/calm_gaze_up.webp",
+      "gaze_down": "eyes/calm_gaze_down.webp",
+      "gaze_up_right": "eyes/calm_gaze_up_right.webp",
+      "gaze_up_left": "eyes/calm_gaze_up_left.webp"
+    },
+    "irony": {
+      "blink_half": "eyes/irony_blink_half.webp",
+      "blink_full": "eyes/irony_blink_full.webp",
+      "gaze_right": "eyes/irony_gaze_right.webp",
+      "gaze_left": "eyes/irony_gaze_left.webp",
+      "gaze_up": "eyes/irony_gaze_up.webp",
+      "gaze_down": "eyes/irony_gaze_down.webp",
+      "gaze_up_right": "eyes/irony_gaze_up_right.webp",
+      "gaze_up_left": "eyes/irony_gaze_up_left.webp"
+    },
+    "laughter": {
+      "blink_half": "eyes/laughter_blink_half.webp",
+      "blink_full": "eyes/laughter_blink_full.webp",
+      "gaze_right": "eyes/laughter_gaze_right.webp",
+      "gaze_left": "eyes/laughter_gaze_left.webp",
+      "gaze_up": "eyes/laughter_gaze_up.webp",
+      "gaze_down": "eyes/laughter_gaze_down.webp",
+      "gaze_up_right": "eyes/laughter_gaze_up_right.webp",
+      "gaze_up_left": "eyes/laughter_gaze_up_left.webp"
+    },
+    "concentration": {
+      "blink_half": "eyes/concentration_blink_half.webp",
+      "blink_full": "eyes/concentration_blink_full.webp",
+      "gaze_right": "eyes/concentration_gaze_right.webp",
+      "gaze_left": "eyes/concentration_gaze_left.webp",
+      "gaze_up": "eyes/concentration_gaze_up.webp",
+      "gaze_down": "eyes/concentration_gaze_down.webp",
+      "gaze_up_right": "eyes/concentration_gaze_up_right.webp",
+      "gaze_up_left": "eyes/concentration_gaze_up_left.webp"
+    },
+    "empathy": {
+      "blink_half": "eyes/empathy_blink_half.webp",
+      "blink_full": "eyes/empathy_blink_full.webp",
+      "gaze_right": "eyes/empathy_gaze_right.webp",
+      "gaze_left": "eyes/empathy_gaze_left.webp",
+      "gaze_up": "eyes/empathy_gaze_up.webp",
+      "gaze_down": "eyes/empathy_gaze_down.webp",
+      "gaze_up_right": "eyes/empathy_gaze_up_right.webp",
+      "gaze_up_left": "eyes/empathy_gaze_up_left.webp"
+    },
+    "surprise": {
+      "blink_half": "eyes/surprise_blink_half.webp",
+      "blink_full": "eyes/surprise_blink_full.webp",
+      "gaze_right": "eyes/surprise_gaze_right.webp",
+      "gaze_left": "eyes/surprise_gaze_left.webp",
+      "gaze_up": "eyes/surprise_gaze_up.webp",
+      "gaze_down": "eyes/surprise_gaze_down.webp",
+      "gaze_up_right": "eyes/surprise_gaze_up_right.webp",
+      "gaze_up_left": "eyes/surprise_gaze_up_left.webp"
+    }
+  }
+}

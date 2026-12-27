@@ -1,5 +1,5 @@
 :root {
-  --bg: #0d1016;
+  --bg: #dcdad6;
   --surface: rgba(20, 24, 34, 0.78);
   --surface-solid: #151923;
   --surface-elev: #1d2331;
@@ -67,8 +67,8 @@ body {
   inset: 0;
   pointer-events: none;
   background:
-    linear-gradient(to bottom, rgba(10, 12, 18, 0.58) 0%, rgba(10, 12, 18, 0) 20%),
-    linear-gradient(to top, rgba(10, 12, 18, 0.88) 0%, rgba(10, 12, 18, 0.35) 26%, rgba(10, 12, 18, 0) 48%);
+    linear-gradient(to bottom, rgba(20, 18, 16, 0.24) 0%, rgba(20, 18, 16, 0) 15%),
+    linear-gradient(to top, rgba(18, 16, 15, 0.68) 0%, rgba(18, 16, 15, 0.26) 24%, rgba(18, 16, 15, 0) 44%);
 }
 
 /* Top Floating Bar */
@@ -96,7 +96,8 @@ body {
   padding: 9px 14px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: rgba(16, 20, 29, 0.68);
+  background: rgba(20, 20, 24, 0.72);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   color: var(--text);
@@ -213,7 +214,8 @@ body {
   max-width: min(560px, 100%);
   padding: 11px 16px;
   border-radius: 16px;
-  background: rgba(13, 16, 24, 0.72);
+  background: rgba(20, 20, 24, 0.76);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   border: 1px solid rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -239,8 +241,14 @@ body {
 
 .interrupt-hint {
   font-size: 12px;
-  color: rgba(215, 224, 242, 0.76);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, 0.58);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: rgba(244, 246, 250, 0.94);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .voice-meter {

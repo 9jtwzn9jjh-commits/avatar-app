@@ -1,938 +1,1209 @@
-import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-
 /**
- * Reusable real-time 3D Avatar Controller (v7).
- * Loads ict_head.glb + expressions.json (or any drop-in rig with the same interface)
- * and drives:
- *   - 53 ICT-FaceKit morph targets with distinct lip shapes, crisp PBM closure & vivid upper-face expression
- *   - 3-bone weighted neck/head deformation (BustRoot -> NeckBone -> HeadBone)
- *   - eyeball saccades (Eye_L, Eye_R parented to HeadBone), viewer-locked by default
- *   - seamless bust-bottom fade into the radial studio backdrop
- *   - dialogue state hooks: setDialogueState('idle'|'listening'|'thinking'|'speaking'),
- *     interrupt(), playAction(id) aligned with Jess Character Card #9 acceptance criteria
+ * JESS Live Avatar Runtime v2.2 (Drop-in AvatarController for avatar-app)
+ * - Photorealistic LivePortrait neural expression frames + 4x13 conversational Russian visemes
+ * - Per-emotion blink & gaze patches (zero double-eyelid or brow-smear ghosts)
+ * - Two-stage neural intermediate transitions (_50 frames) for emotions & high-displacement actions
+ * - Edge-safe WebGL volumetric depth-warp for head/shoulder motion & gentle breathing (Canvas2D fallback)
+ * - Preloads common frames in load() for flicker-free mobile performance
  */
 
-const ACTION_RECIPES = {
-  "brow.flash": {
-    duration: 0.48,
-    shapes: { browInnerUp_L: 0.72, browInnerUp_R: 0.72, browOuterUp_L: 0.76, browOuterUp_R: 0.76, eyeWide_L: 0.32, eyeWide_R: 0.32 },
-    head: { pitch: -0.025, yaw: 0, roll: 0.015 },
-  },
-  "brow.arch": {
-    duration: 0.95,
-    shapes: { browOuterUp_R: 0.88, browInnerUp_R: 0.42, browDown_L: 0.48, eyeSquint_L: 0.28, eyeWide_R: 0.24 },
-    head: { pitch: 0.012, yaw: -0.025, roll: -0.055 },
-  },
-  "brow.knit": {
-    duration: 0.85,
-    shapes: { browDown_L: 0.72, browDown_R: 0.72, eyeSquint_L: 0.36, eyeSquint_R: 0.36 },
-    head: { pitch: 0.025, yaw: -0.01, roll: -0.02 },
-  },
-  "brow.concern": {
-    duration: 1.05,
-    shapes: { browInnerUp_L: 0.85, browInnerUp_R: 0.85, browDown_L: 0.22, browDown_R: 0.22, eyeSquint_L: 0.24, eyeSquint_R: 0.24 },
-    head: { pitch: 0.03, yaw: 0.015, roll: 0.055 },
-  },
-  "brow.puzzle": {
-    duration: 0.9,
-    shapes: { browInnerUp_L: 0.56, browDown_L: 0.45, browOuterUp_R: 0.72, eyeSquint_L: 0.32 },
-    head: { pitch: 0.015, yaw: -0.02, roll: 0.05 },
-  },
-  "eyes.open": {
-    duration: 0.65,
-    shapes: { eyeWide_L: 0.76, eyeWide_R: 0.76, browInnerUp_L: 0.46, browInnerUp_R: 0.46, browOuterUp_L: 0.44, browOuterUp_R: 0.44 },
-    head: { pitch: -0.03, yaw: 0, roll: 0 },
-  },
-  "eyes.soft": {
-    duration: 1.1,
-    shapes: { eyeSquint_L: 0.38, eyeSquint_R: 0.36, cheekSquint_L: 0.46, cheekSquint_R: 0.44, mouthSmile_L: 0.36, mouthSmile_R: 0.34 },
-    head: { pitch: -0.015, yaw: 0.01, roll: 0.045 },
-  },
-  "eyes.wry": {
-    duration: 0.95,
-    shapes: { eyeSquint_L: 0.52, eyeSquint_R: 0.16, browOuterUp_L: 0.72, browDown_R: 0.34, cheekSquint_L: 0.54, mouthSmile_L: 0.52, mouthSmile_R: 0.16 },
-    head: { pitch: -0.015, yaw: -0.022, roll: 0.068 },
-  },
-  "smile.genuine": {
-    duration: 1.15,
-    shapes: { mouthSmile_L: 0.72, mouthSmile_R: 0.68, cheekSquint_L: 0.68, cheekSquint_R: 0.66, eyeSquint_L: 0.44, eyeSquint_R: 0.42 },
-    head: { pitch: -0.02, yaw: 0, roll: 0.035 },
-  },
-  "smile.polite": {
-    duration: 0.9,
-    shapes: { mouthSmile_L: 0.44, mouthSmile_R: 0.42, cheekSquint_L: 0.32, cheekSquint_R: 0.3 },
-    head: { pitch: 0.015, yaw: 0, roll: 0.025 },
-  },
-  "smile.corner": {
-    duration: 0.85,
-    shapes: { mouthSmile_L: 0.76, mouthSmile_R: 0.18, mouthDimple_L: 0.44, cheekSquint_L: 0.58, eyeSquint_L: 0.36, browOuterUp_L: 0.52 },
-    head: { pitch: -0.01, yaw: -0.02, roll: 0.06 },
-  },
-  "mouth.ponder": {
-    duration: 0.95,
-    shapes: { mouthPress_L: 0.36, mouthPress_R: 0.36, mouthRight: 0.28, browDown_L: 0.44, browOuterUp_R: 0.52 },
-    head: { pitch: -0.015, yaw: 0.03, roll: 0.05 },
-  },
-  "mouth.doubt": {
-    duration: 0.9,
-    shapes: { mouthFrown_L: 0.44, mouthFrown_R: 0.3, mouthShrugLower: 0.34, browOuterUp_R: 0.66, browDown_L: 0.52 },
-    head: { pitch: 0.02, yaw: -0.02, roll: -0.045 },
-  },
-  "nose.sceptical": {
-    duration: 0.75,
-    shapes: { noseSneer_L: 0.46, browDown_L: 0.62, browOuterUp_R: 0.68, eyeSquint_L: 0.44 },
-    head: { pitch: 0.015, yaw: -0.02, roll: -0.05 },
-  },
-  "jaw.drop": {
-    duration: 0.75,
-    shapes: { jawOpen: 0.36, eyeWide_L: 0.78, eyeWide_R: 0.78, browInnerUp_L: 0.82, browInnerUp_R: 0.82, browOuterUp_L: 0.8, browOuterUp_R: 0.8 },
-    head: { pitch: -0.04, yaw: 0, roll: -0.02 },
-  },
-  "wink": {
-    duration: 0.36,
-    shapes: { eyeBlink_L: 1.0, cheekSquint_L: 0.62, mouthSmile_L: 0.68, mouthSmile_R: 0.26, browOuterUp_R: 0.42 },
-    head: { pitch: -0.01, yaw: -0.02, roll: 0.055 },
-  },
-  "head.tilt": {
-    duration: 0.95,
-    shapes: { browInnerUp_L: 0.38, browOuterUp_L: 0.44, eyeWide_L: 0.22, eyeWide_R: 0.22 },
-    head: { pitch: -0.015, yaw: 0.02, roll: 0.075 },
-  },
-  "gesture.emphasis": {
-    duration: 0.62,
-    shapes: { browInnerUp_L: 0.42, browInnerUp_R: 0.42, browOuterUp_L: 0.48, browOuterUp_R: 0.48, cheekSquint_L: 0.28, cheekSquint_R: 0.28 },
-    head: { pitch: 0.045, yaw: -0.018, roll: -0.032 },
-  },
+import { BehaviorDirector, OUT_OF_SPEECH_ONLY, ACTION_ALIASES } from "./behavior_director.js?v=20261227f";
+
+const BASE_EMOTIONS = ["calm", "irony", "laughter", "concentration", "empathy", "surprise"];
+
+const VISEME_LIST = [
+  "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
+];
+
+// Map all 16 avatar-app emotions + 6 card emotions -> { base, gain, family }
+const EMOTION_MAP = {
+  // 6 Card Emotions
+  calm:          { base: "calm",          gain: 1.0,  family: "neutral" },
+  irony:         { base: "irony",         gain: 1.0,  family: "irony" },
+  laughter:      { base: "laughter",      gain: 1.0,  family: "warm" },
+  concentration: { base: "concentration", gain: 1.0,  family: "serious" },
+  empathy:       { base: "empathy",       gain: 1.0,  family: "serious" },
+  surprise:      { base: "surprise",      gain: 1.0,  family: "neutral" },
+  // 16 avatar-app VALID_EMOTIONS
+  neutral:       { base: "calm",          gain: 1.0,  family: "neutral" },
+  warm:          { base: "empathy",       gain: 0.65, family: "warm" },
+  smile:         { base: "laughter",      gain: 0.55, family: "warm" },
+  joy:           { base: "laughter",      gain: 0.92, family: "warm" },
+  excited:       { base: "laughter",      gain: 1.0,  family: "warm" },
+  playful:       { base: "irony",         gain: 0.95, family: "irony" },
+  interest:      { base: "surprise",      gain: 0.45, family: "neutral" },
+  skeptical:     { base: "irony",         gain: 0.90, family: "irony" },
+  frown:         { base: "concentration", gain: 0.95, family: "serious" },
+  doubt:         { base: "concentration", gain: 0.72, family: "serious" },
+  thinking:      { base: "concentration", gain: 0.78, family: "serious" },
+  apologetic:    { base: "empathy",       gain: 0.90, family: "serious" },
+  confident:     { base: "calm",          gain: 0.95, family: "warm" },
+  focus:         { base: "concentration", gain: 0.92, family: "serious" },
 };
+
+// Common actions preloaded during load() so there is zero lazy-load flicker during calls
+const PRELOAD_ACTIONS = [
+  "brow.flash", "brow.arch", "brow.knit", "brow.concern", "brow.puzzle",
+  "eyes.open", "eyes.soft", "eyes.wry", "smile.genuine", "smile.polite",
+  "smile.corner", "mouth.ponder", "mouth.doubt", "nose.sceptical",
+  "gaze.micro", "gaze.aside", "gaze.notes", "gaze.recall", "gaze.up", "wink",
+];
+
+// Modest, clean runtime depth-warp motion curves for head, torso & shoulder actions (36-53)
+function evalMotionAction(id, u, sideSign = 1) {
+  const s = Math.sin(u * Math.PI);
+  const s2 = Math.sin(u * Math.PI * 2);
+  const rawEase = u < 0.25 ? u / 0.25 : u > 0.7 ? (1 - u) / 0.3 : 1.0;
+  const ease = rawEase * rawEase * (3 - 2 * rawEase);
+  const out = { yaw: 0, pitch: 0, roll: 0, zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
+
+  switch (id) {
+    case "head.nod":
+      out.pitch = -0.095 * Math.sin(Math.min(1, u * 1.15) * Math.PI);
+      break;
+    case "head.confirm": {
+      const n1 = u < 0.5 ? Math.sin((u / 0.5) * Math.PI) : 0;
+      const n2 = u >= 0.45 ? Math.sin(((u - 0.45) / 0.55) * Math.PI) * 0.72 : 0;
+      out.pitch = -0.088 * (n1 + n2);
+      break;
+    }
+    case "head.no":
+      out.yaw = 0.105 * Math.sin(u * Math.PI * 2.5) * (1 - u * 0.35);
+      break;
+    case "head.tilt":
+      out.roll = 0.068 * sideSign * ease;
+      out.pitch = 0.015 * ease;
+      break;
+    case "head.turn":
+      out.yaw = 0.11 * sideSign * ease;
+      break;
+    case "head.lift":
+      out.pitch = 0.06 * s;
+      break;
+    case "head.recoil":
+      out.pitch = 0.05 * s;
+      out.zoom = -0.025 * s;
+      out.shoulderL = 0.22 * s;
+      out.shoulderR = 0.22 * s;
+      break;
+    case "head.bow":
+      out.pitch = -0.11 * ease;
+      out.zoom = 0.018 * ease;
+      break;
+    case "head.punctuate":
+      out.pitch = -0.075 * Math.sin(u * Math.PI);
+      out.zoom = 0.015 * s;
+      break;
+    case "head.weigh":
+      out.roll = 0.062 * s2;
+      break;
+    case "torso.engage":
+      out.zoom = 0.042 * ease;
+      out.pitch = -0.022 * ease;
+      break;
+    case "torso.settle":
+      out.zoom = -0.024 * ease;
+      out.shoulderL = -0.28 * ease;
+      out.shoulderR = -0.28 * ease;
+      break;
+    case "torso.shift":
+      out.shiftX = 0.018 * sideSign * ease;
+      out.roll = 0.02 * sideSign * ease;
+      break;
+    case "torso.address":
+      out.yaw = 0.065 * sideSign * ease;
+      out.shiftX = 0.012 * sideSign * ease;
+      break;
+    case "shoulder.shrug":
+      out.shoulderL = 0.85 * ease;
+      out.shoulderR = 0.85 * ease;
+      out.roll = 0.028 * sideSign * ease;
+      break;
+    case "shoulder.one":
+      if (sideSign > 0) out.shoulderR = 0.85 * ease;
+      else out.shoulderL = 0.85 * ease;
+      out.roll = 0.036 * sideSign * ease;
+      break;
+    case "shoulder.breathe":
+      out.shoulderL = 0.34 * s;
+      out.shoulderR = 0.34 * s;
+      out.zoom = 0.01 * s;
+      break;
+    case "shoulder.guard":
+      out.shoulderL = 0.62 * ease;
+      out.shoulderR = 0.62 * ease;
+      out.pitch = -0.028 * ease;
+      break;
+    default:
+      break;
+  }
+  return out;
+}
+
+const MOTION_ONLY_ACTIONS = new Set([
+  "head.nod", "head.confirm", "head.no", "head.tilt", "head.turn",
+  "head.lift", "head.recoil", "head.bow", "head.punctuate", "head.weigh",
+  "torso.engage", "torso.settle", "torso.shift", "torso.address",
+  "shoulder.shrug", "shoulder.one", "shoulder.breathe", "shoulder.guard",
+]);
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep01(t) {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+function makeFeatheredMaskCanvas(w, h, rxRatio = 0.44, ryRatio = 0.43, innerRatio = 0.60) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const rx = w * rxRatio;
+  const ry = h * ryRatio;
+  for (let y = 0; y < h; y++) {
+    const dy = (y - cy) / ry;
+    for (let x = 0; x < w; x++) {
+      const dx = (x - cx) / rx;
+      const r = Math.sqrt(dx * dx + dy * dy);
+      let a = 1.0;
+      if (r >= 1.0) a = 0.0;
+      else if (r > innerRatio) {
+        const t = (r - innerRatio) / (1.0 - innerRatio);
+        a = 0.5 + 0.5 * Math.cos(Math.PI * t);
+      }
+      const idx = (y * w + x) * 4;
+      d[idx] = 255;
+      d[idx + 1] = 255;
+      d[idx + 2] = 255;
+      d[idx + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// WebGL1 Edge-Safe Volumetric Depth-Warp Shaders
+const VERT_SRC = `
+attribute vec2 a_pos;
+varying vec2 v_uv;
+void main() {
+  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`;
+
+const FRAG_SRC = `
+precision mediump float;
+uniform sampler2D u_tex;
+uniform sampler2D u_depth;
+uniform vec2 u_canvasSize;
+uniform vec2 u_imgSize;
+uniform vec3 u_head;      // yaw, pitch, roll
+uniform vec4 u_body;      // zoom, shiftX, shoulderL, shoulderR
+uniform float u_breath;   // gentle breathing 0..1
+varying vec2 v_uv;
+
+void main() {
+  // Cover framing tuned for portrait phone video call (390x844):
+  // keep full face + hair + shoulders comfortably framed with clean headroom under top status bar
+  float cAsp = u_canvasSize.x / max(1.0, u_canvasSize.y);
+  float iAsp = u_imgSize.x / max(1.0, u_imgSize.y);
+  vec2 uv = v_uv;
+
+  if (cAsp < iAsp) {
+    // Fit slightly wider (~4.5%) and shift gently down for clean studio headroom with ZERO bottom edge stretch
+    float scaleX = (cAsp / iAsp) * 1.045;
+    uv.x = (uv.x - 0.5) * scaleX + 0.5;
+    uv.y = (uv.y - 0.042) * 1.042;
+  } else {
+    float scaleY = iAsp / cAsp;
+    uv.y = uv.y * scaleY + (1.0 - scaleY) * 0.14;
+  }
+
+  // Gentle engage/settle zoom around face center
+  float zoom = 1.0 + u_body.x + u_breath * 0.004;
+  vec2 pivot = vec2(0.5, 0.42);
+  uv = (uv - pivot) / zoom + pivot;
+
+  // Read smooth portrait depth map (0 = studio backdrop, 1 = front of face)
+  vec2 dUv = clamp(uv, 0.004, 0.996);
+  float depth = texture2D(u_depth, dUv).r;
+
+  // Strict border fade so hair crown at top edge NEVER smears or pulls out-of-frame pixels!
+  float edgeFade = smoothstep(0.03, 0.16, uv.y)
+                 * smoothstep(0.99, 0.90, uv.y)
+                 * smoothstep(0.02, 0.10, uv.x)
+                 * smoothstep(0.98, 0.90, uv.x);
+
+  float headMask = smoothstep(0.72, 0.54, uv.y) * smoothstep(0.06, 0.36, depth) * edgeFade;
+  float torsoMask = smoothstep(0.58, 0.78, uv.y) * smoothstep(0.04, 0.28, depth)
+                  * smoothstep(0.995, 0.93, uv.y);
+  float leftSh = exp(-pow((uv.x - 0.22) / 0.22, 2.0));
+  float rightSh = exp(-pow((uv.x - 0.78) / 0.22, 2.0));
+
+  // Gentle roll around neck/head pivot weighted by edge-safe headMask
+  float roll = u_head.z * headMask;
+  if (abs(roll) > 0.0001) {
+    vec2 rp = vec2(0.5, 0.54);
+    vec2 q = uv - rp;
+    float cr = cos(roll);
+    float sr = sin(roll);
+    q.x *= iAsp;
+    vec2 rq = vec2(q.x * cr - q.y * sr, q.x * sr + q.y * cr);
+    rq.x /= iAsp;
+    uv = rq + rp;
+  }
+
+  // Modest volumetric depth-based parallax for head yaw & pitch
+  vec2 parallax = vec2(
+    -u_head.x * 0.038 * depth * headMask,
+    u_head.y * 0.030 * depth * headMask
+  );
+
+  // Torso shift, shoulder shrugs, and gentle chest breathing
+  float shLift = (u_body.z * leftSh + u_body.w * rightSh) * 0.032
+               + u_breath * 0.006 * (0.5 + 0.5 * (leftSh + rightSh));
+  vec2 bodyShift = vec2(
+    -u_body.y * torsoMask,
+    shLift * torsoMask
+  );
+
+  vec2 finalUv = uv + parallax + bodyShift;
+
+  // Above top edge (headroom above hair) -> sample clean studio wall color smoothly from top corners
+  if (finalUv.y < 0.004) {
+    vec4 studioTop = mix(texture2D(u_tex, vec2(0.03, 0.02)), texture2D(u_tex, vec2(0.97, 0.02)), clamp(v_uv.x, 0.0, 1.0));
+    gl_FragColor = studioTop;
+    return;
+  }
+  // Below bottom edge (below dark shirt) -> extend dark shirt cleanly
+  vec2 clampedUv = clamp(finalUv, 0.004, 0.996);
+  gl_FragColor = texture2D(u_tex, clampedUv);
+}
+`;
 
 export class AvatarController {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
-    this.width = options.width || canvas.clientWidth || 1080;
-    this.height = options.height || canvas.clientHeight || 1080;
-    this.pixelRatio = options.pixelRatio || Math.min(window.devicePixelRatio || 1, 2);
+    this.options = options;
+    this.assetBase = (options.assetBase || "./assets/jess").replace(/\/$/, "");
+    this.manifest = null;
 
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: false,
-      preserveDrawingBuffer: true,
-    });
-    this.renderer.setPixelRatio(this.pixelRatio);
-    this.renderer.setSize(this.width, this.height, false);
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    // Image cache (relPath -> HTMLImageElement | ImageBitmap)
+    this._images = new Map();
+    this._pendingLoads = new Map();
+    this._loadPromise = null;
+    this._ready = false;
 
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x14171f);
+    // Offscreen compositor canvas (768x1024)
+    this._compCanvas = document.createElement("canvas");
+    this._compCanvas.width = 768;
+    this._compCanvas.height = 1024;
+    this._compCtx = this._compCanvas.getContext("2d", { alpha: false });
 
-    const aspect = this.width / this.height;
-    this.camera = new THREE.PerspectiveCamera(25, aspect, 0.05, 10.0);
-    this._updateCameraForAspect(aspect);
+    // Scratch canvases for feathered mouth & eye patches
+    this._mouthScratch = document.createElement("canvas");
+    this._mouthCtx = this._mouthScratch.getContext("2d");
+    this._mouthMask = null;
 
-    this.backdropRawTexture = null;
-    this._setupLighting();
-    this._setupBackdrop();
+    this._eyeScratch = document.createElement("canvas");
+    this._eyeCtx = this._eyeScratch.getContext("2d");
+    this._eyeMask = null;
 
-    this.headRig = null;
-    this.neckBone = null;
-    this.headBone = null;
-    this.headMeshes = [];
-    this.eyeL = null;
-    this.eyeR = null;
-    this.expressions = null;
-    this.timeline = null;
+    // WebGL1 state (falls back cleanly to Canvas2D if unavailable)
+    this._gl = null;
+    this._glReady = false;
+    this._glProg = null;
+    this._glTex = null;
+    this._glDepthTex = null;
+    this._depthUploaded = false;
+    this._ctx2d = null;
 
-    // Live interactive state
-    this._liveRunning = false;
-    this._liveRafId = null;
-    this._lastTimeMs = 0;
-    this._elapsed = 0;
-    this._idleEnabled = true;
+    // Dialogue & animation state
+    this._dialogueState = "idle";
+    this._curEmotion = "calm";
+    this._targetEmotion = "calm";
+    this._targetEmotionRaw = "neutral";
+    this._curEmotionIntensity = 1.0;
+    this._targetEmotionIntensity = 1.0;
+    this._emotionSpeed = 6.5;
+    this._activeFamily = "neutral";
 
-    this._dialogueState = "idle"; // 'idle' | 'listening' | 'thinking' | 'speaking'
-    this._dialogueStateTime = 0;
-    this._userSpeechLevel = 0;
-
-    this._targetEmotionWeights = { warm: 0.55, neutral: 0.45 };
-    this._currentEmotionWeights = { warm: 0.55, neutral: 0.45 };
-    this._emotionSpeed = 8.5;
-
-    this._targetVisemeWeights = {};
-    this._currentVisemeWeights = {};
+    // Visemes
+    this._curVisemes = {};
+    this._targetVisemes = {};
+    for (const v of VISEME_LIST) {
+      this._curVisemes[v] = v === "rest" ? 1 : 0;
+      this._targetVisemes[v] = v === "rest" ? 1 : 0;
+    }
     this._visemeSpeed = 24.0;
 
-    this._targetExtraShapes = {};
-    this._currentExtraShapes = {};
-
-    this._activeAction = null; // { id, t, duration, shapes, head }
+    // Active action
+    this._activeAction = null;
     this._lastActionId = null;
 
-    this._headOverride = null;
-    this._currentHead = { yaw: 0, pitch: 0, roll: 0 };
+    // Head & body pose targets (smoothed)
+    this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
+    this._headCur = { yaw: 0, pitch: 0, roll: 0 };
+    this._bodyCur = { zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
 
-    this._gazeTarget = { yaw: 0, pitch: 0 };
-    this._currentGaze = { yaw: 0, pitch: 0 };
-    this._activeGlance = null;
-    this._glanceTimer = 0;
-    this._nextGlanceIn = 6.5 + Math.random() * 5.0;
-    this._activeNod = null;
-    this._lastAppliedShapes = {};
+    // Autonomous behavior director
+    this.director = new BehaviorDirector();
 
-    this._blinkTimer = 0;
-    this._nextBlinkIn = 2.6;
-    this._blinkPhase = -1; // >=0 while blinking
+    // Live loop & FPS telemetry
+    this._rafId = null;
+    this._lastTs = 0;
+    this._clock = 0;
+    this._fpsFrames = 0;
+    this._fpsLastTs = 0;
+    this._fps = 0;
 
-    // Optional live audio analyser for automatic mouth movement
-    this._audioCtx = null;
-    this._analyser = null;
-    this._audioData = null;
-    this._audioSource = null;
-    this._audioMouthLevel = 0;
-  }
-
-  _updateCameraForAspect(aspect) {
-    // Portrait phone viewports need slightly wider framing so head & shoulders sit cleanly above call controls
-    if (aspect < 0.72) {
-      this.camera.fov = 29;
-      this.camera.position.set(0.0, 0.042, 0.96);
-      this.camera.lookAt(0.0, 0.022, 0.0);
-    } else {
-      this.camera.fov = 25;
-      this.camera.position.set(0.0, 0.056, 0.87);
-      this.camera.lookAt(0.0, 0.045, 0.0);
+    this._initRenderer();
+    if (options.width && options.height) {
+      this.resize(options.width, options.height);
     }
-    this.camera.aspect = aspect;
-    this.camera.updateProjectionMatrix();
+    if (options.autoLoad === true) {
+      this.load(this.assetBase).catch(() => {});
+    }
   }
 
-  _setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x3b322e, 0.72);
-    this.scene.add(hemi);
+  _initRenderer() {
+    try {
+      const gl = this.canvas.getContext("webgl", {
+        alpha: false,
+        antialias: true,
+        premultipliedAlpha: false,
+        preserveDrawingBuffer: false,
+        powerPreference: "high-performance",
+      });
+      if (gl) {
+        const vs = this._compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+        const fs = this._compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+        const prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          this._gl = gl;
+          this._glProg = prog;
+          gl.useProgram(prog);
 
-    const key = new THREE.DirectionalLight(0xfff2e4, 1.62);
-    key.position.set(-0.65, 0.85, 1.15);
-    this.scene.add(key);
+          const buf = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(prog, "a_pos");
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
-    const fill = new THREE.DirectionalLight(0xc2d4f0, 0.72);
-    fill.position.set(0.95, 0.25, 0.9);
-    this.scene.add(fill);
+          const makeTex = () => {
+            const t = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            return t;
+          };
+          this._glTex = makeTex();
+          this._glDepthTex = makeTex();
+          gl.uniform1i(gl.getUniformLocation(prog, "u_tex"), 0);
+          gl.uniform1i(gl.getUniformLocation(prog, "u_depth"), 1);
 
-    const rim = new THREE.DirectionalLight(0xb8d0ff, 0.96);
-    rim.position.set(0.45, 0.85, -1.0);
-    this.scene.add(rim);
-
-    const eyeGlint = new THREE.PointLight(0xffffff, 0.42, 3.0);
-    eyeGlint.position.set(-0.18, 0.24, 0.65);
-    this.scene.add(eyeGlint);
+          this._uLoc = {
+            canvasSize: gl.getUniformLocation(prog, "u_canvasSize"),
+            imgSize: gl.getUniformLocation(prog, "u_imgSize"),
+            head: gl.getUniformLocation(prog, "u_head"),
+            body: gl.getUniformLocation(prog, "u_body"),
+            breath: gl.getUniformLocation(prog, "u_breath"),
+          };
+          this._glReady = true;
+          return;
+        }
+      }
+    } catch {
+      // Fallback to Canvas2D
+    }
+    this._ctx2d = this.canvas.getContext("2d", { alpha: false });
   }
 
-  _setupBackdrop() {
-    const bgCanvas = document.createElement("canvas");
-    bgCanvas.width = 512;
-    bgCanvas.height = 512;
-    const ctx = bgCanvas.getContext("2d");
-    const grad = ctx.createRadialGradient(256, 195, 30, 256, 256, 370);
-    grad.addColorStop(0.0, "#2a303e");
-    grad.addColorStop(0.55, "#191d26");
-    grad.addColorStop(1.0, "#0d1016");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 512);
-
-    const tex = new THREE.CanvasTexture(bgCanvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this.scene.background = tex;
-
-    const rawTex = new THREE.CanvasTexture(bgCanvas);
-    rawTex.colorSpace = THREE.NoColorSpace;
-    rawTex.needsUpdate = true;
-    this.backdropRawTexture = rawTex;
+  _compileShader(gl, type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh) || "Shader compile failed");
+    }
+    return sh;
   }
 
-  _applyBustFadeShader(material) {
-    const res = new THREE.Vector2(this.width * this.pixelRatio, this.height * this.pixelRatio);
-    this._bustFadeRes = res;
-    const bgTex = this.backdropRawTexture;
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.uBackdropRaw = { value: bgTex };
-      shader.uniforms.uResolution = { value: res };
+  /**
+   * Drop-in async loader compatible with app.js:
+   *   await avatar.load(AVATAR_MODEL_URL, AVATAR_EXPRESSIONS_URL, onProgress)
+   * Accepts either an asset directory URL ("./assets/jess") or a manifest.json URL.
+   */
+  async load(modelOrBaseUrl, _expressionsUrl, onProgress) {
+    if (this._loadPromise) {
+      await this._loadPromise;
+      if (typeof onProgress === "function") onProgress(1);
+      return this;
+    }
 
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying float vBustWorldY;")
-        .replace(
-          "#include <project_vertex>",
-          "#include <project_vertex>\nvBustWorldY = (modelMatrix * vec4(transformed, 1.0)).y;"
-        );
+    if (typeof modelOrBaseUrl === "string" && modelOrBaseUrl.trim()) {
+      const clean = modelOrBaseUrl.trim().replace(/\/manifest\.json(\?.*)?$/i, "").replace(/\/$/, "");
+      if (clean && !clean.endsWith(".glb")) {
+        this.assetBase = clean;
+      }
+    }
 
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          "#include <common>",
-          "#include <common>\nuniform sampler2D uBackdropRaw;\nuniform vec2 uResolution;\nvarying float vBustWorldY;"
-        )
-        .replace(
-          "#include <dithering_fragment>",
-          `#include <dithering_fragment>
-          {
-            float fade = smoothstep(-0.195, -0.055, vBustWorldY);
-            if (fade < 0.999) {
-              vec2 screenUV = gl_FragCoord.xy / uResolution;
-              vec3 bgCol = texture2D(uBackdropRaw, screenUV).rgb;
-              gl_FragColor.rgb = mix(bgCol, gl_FragColor.rgb, fade);
-            }
-          }`
-        );
+    const report = (p) => {
+      if (typeof onProgress === "function") {
+        try { onProgress(clamp(p, 0, 1)); } catch {}
+      }
     };
-    material.customProgramCacheKey = () => "bust-fade-v1";
+
+    this._loadPromise = (async () => {
+      report(0.05);
+      const resp = await fetch(`${this.assetBase}/manifest.json`);
+      if (!resp.ok) throw new Error(`Failed to load Jess manifest (${resp.status})`);
+      this.manifest = await resp.json();
+      report(0.15);
+
+      const W = this.manifest.width || 768;
+      const H = this.manifest.height || 1024;
+      this._compCanvas.width = W;
+      this._compCanvas.height = H;
+
+      if (this.manifest.visemeBox) {
+        this._mouthScratch.width = this.manifest.visemeBox.w;
+        this._mouthScratch.height = this.manifest.visemeBox.h;
+        this._mouthMask = makeFeatheredMaskCanvas(
+          this.manifest.visemeBox.w,
+          this.manifest.visemeBox.h,
+          0.44,
+          0.43,
+          0.60
+        );
+      }
+      if (this.manifest.eyeBox) {
+        this._eyeScratch.width = this.manifest.eyeBox.w;
+        this._eyeScratch.height = this.manifest.eyeBox.h;
+        this._eyeMask = makeFeatheredMaskCanvas(
+          this.manifest.eyeBox.w,
+          this.manifest.eyeBox.h,
+          0.45,
+          0.44,
+          0.56
+        );
+      }
+
+      // Stage 1: Critical core (neutral + depth + calm)
+      await Promise.all([
+        this._loadImage(this.manifest.neutral),
+        this._loadImage(this.manifest.depth),
+        this.manifest.emotions?.calm?.full ? this._loadImage(this.manifest.emotions.calm.full) : null,
+      ]);
+      this._ready = true;
+      this._renderFrame();
+      report(0.35);
+
+      // Stage 2: Preload all 6 emotions + intermediates + all per-emotion blink/gaze patches + all 4 viseme families
+      const preloadPaths = [];
+      for (const emo of BASE_EMOTIONS) {
+        const entry = this.manifest.emotions?.[emo];
+        if (entry?.full) preloadPaths.push(entry.full);
+        if (entry?.mid) preloadPaths.push(entry.mid);
+      }
+      if (this.manifest.eyesByEmotion) {
+        for (const emap of Object.values(this.manifest.eyesByEmotion)) {
+          for (const rel of Object.values(emap)) preloadPaths.push(rel);
+        }
+      } else if (this.manifest.eyes) {
+        for (const rel of Object.values(this.manifest.eyes)) preloadPaths.push(rel);
+      }
+      if (this.manifest.visemes) {
+        for (const famMap of Object.values(this.manifest.visemes)) {
+          for (const rel of Object.values(famMap)) preloadPaths.push(rel);
+        }
+      }
+
+      // Deduplicate & load in parallel batches so progress bar moves smoothly
+      const uniqueStage2 = [...new Set(preloadPaths)];
+      let done = 0;
+      const batchSize = 12;
+      for (let i = 0; i < uniqueStage2.length; i += batchSize) {
+        const batch = uniqueStage2.slice(i, i + batchSize);
+        await Promise.all(batch.map((p) => this._loadImage(p).catch(() => null)));
+        done += batch.length;
+        report(0.35 + 0.55 * (done / Math.max(1, uniqueStage2.length)));
+      }
+
+      // Stage 3: Preload common call actions (non-blocking tail or quick batch)
+      const commonActPaths = [];
+      for (const aid of PRELOAD_ACTIONS) {
+        const a = this.manifest.actions?.[aid];
+        if (a?.frame) commonActPaths.push(a.frame);
+        if (a?.frameMid) commonActPaths.push(a.frameMid);
+      }
+      const uniqueAct = [...new Set(commonActPaths)];
+      for (let i = 0; i < uniqueAct.length; i += 10) {
+        await Promise.all(uniqueAct.slice(i, i + 10).map((p) => this._loadImage(p).catch(() => null)));
+      }
+      report(1.0);
+      this._renderFrame();
+      return this;
+    })();
+
+    return this._loadPromise;
   }
+
+  _loadImage(relPath) {
+    if (!relPath) return Promise.resolve(null);
+    if (this._images.has(relPath)) return Promise.resolve(this._images.get(relPath));
+    if (this._pendingLoads.has(relPath)) return this._pendingLoads.get(relPath);
+
+    const p = new Promise((resolve, reject) => {
+      const img = new Image();
+      img.decoding = "async";
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        const finish = () => {
+          this._images.set(relPath, img);
+          this._pendingLoads.delete(relPath);
+          resolve(img);
+        };
+        if (img.decode) img.decode().then(finish, finish);
+        else finish();
+      };
+      img.onerror = (e) => {
+        this._pendingLoads.delete(relPath);
+        reject(e);
+      };
+      img.src = `${this.assetBase}/${relPath}`;
+    });
+    this._pendingLoads.set(relPath, p);
+    return p;
+  }
+
+  _getImg(relPath) {
+    if (!relPath) return null;
+    const cached = this._images.get(relPath);
+    if (cached) return cached;
+    this._loadImage(relPath).catch(() => {});
+    return null;
+  }
+
+  _uploadDepthTexture() {
+    if (!this._glReady || this._depthUploaded || !this.manifest) return;
+    const depthImg = this._images.get(this.manifest.depth);
+    if (!depthImg) return;
+    const gl = this._gl;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this._glDepthTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, depthImg);
+    this._depthUploaded = true;
+  }
+
+  // ==================== Public AvatarController API ====================
 
   resize(width, height) {
-    if (!width || !height) return;
-    this.width = width;
-    this.height = height;
-    this.renderer.setSize(width, height, false);
-    this._updateCameraForAspect(width / height);
-    if (this._bustFadeRes) {
-      this._bustFadeRes.set(width * this.pixelRatio, height * this.pixelRatio);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round((width || this.canvas.clientWidth || 390) * dpr));
+    const h = Math.max(1, Math.round((height || this.canvas.clientHeight || 844) * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+      if (this._glReady) {
+        this._gl.viewport(0, 0, w, h);
+      }
+      if (this._ready) this._renderFrame();
     }
-    this.renderer.render(this.scene, this.camera);
   }
 
-  async load(glbUrl, expressionsUrl, onProgress) {
-    const loader = new GLTFLoader();
-    const [gltf, exprData] = await Promise.all([
-      new Promise((resolve, reject) =>
-        loader.load(
-          glbUrl,
-          resolve,
-          (xhr) => {
-            if (onProgress && xhr.total) {
-              onProgress(Math.min(1, xhr.loaded / xhr.total));
-            }
-          },
-          reject
-        )
-      ),
-      fetch(expressionsUrl).then((r) => r.json()),
-    ]);
-
-    this.expressions = exprData;
-    const root = gltf.scene;
-    this.scene.add(root);
-
-    this.headRig = root.getObjectByName("HeadRig") || root;
-    this.neckBone = root.getObjectByName("NeckBone") || null;
-    this.headBone = root.getObjectByName("HeadBone") || null;
-    this.eyeL = root.getObjectByName("Eye_L") || null;
-    this.eyeR = root.getObjectByName("Eye_R") || null;
-
-    this.headMeshes = [];
-    root.traverse((obj) => {
-      if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
-        this.headMeshes.push(obj);
+  startLiveLoop() {
+    if (this._rafId != null) return;
+    this._lastTs = performance.now();
+    this._fpsLastTs = this._lastTs;
+    this._fpsFrames = 0;
+    const tick = (now) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - this._lastTs) / 1000));
+      this._lastTs = now;
+      this._fpsFrames++;
+      if (now - this._fpsLastTs >= 500) {
+        this._fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastTs));
+        this._fpsFrames = 0;
+        this._fpsLastTs = now;
       }
-      if (obj.isMesh && obj.name === "HeadMesh") {
-        obj.material.roughness = 0.62;
-        obj.material.metalness = 0.0;
-        this._applyBustFadeShader(obj.material);
-      }
-      if (obj.isMesh && (obj.name === "Eye_L" || obj.name === "Eye_R")) {
-        obj.material.roughness = 0.08;
-        obj.material.metalness = 0.02;
-      }
-    });
-
-    this.applyFrame({ shapes: {}, head: { yaw: 0, pitch: 0, roll: 0 }, eyes: { yaw: 0, pitch: 0 } });
-    this.renderer.render(this.scene, this.camera);
-    return this;
+      this._step(dt);
+      if (this._ready) this._renderFrame();
+      this._rafId = requestAnimationFrame(tick);
+    };
+    this._rafId = requestAnimationFrame(tick);
   }
 
-  async loadTimeline(timelineUrl) {
-    this.timeline = await fetch(timelineUrl).then((r) => r.json());
-    return this.timeline;
+  stopLiveLoop() {
+    if (this._rafId != null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+  }
+
+  dispose() {
+    this.stopLiveLoop();
+    this._images.clear();
+    this._pendingLoads.clear();
   }
 
   getAvailableEmotions() {
-    return this.expressions ? Object.keys(this.expressions.emotions) : [];
+    return Object.keys(EMOTION_MAP);
   }
 
   getAvailableVisemes() {
-    return this.expressions ? Object.keys(this.expressions.visemes) : [];
+    return [...VISEME_LIST];
   }
 
-  composeShapes({ visemeWeights = {}, emotionWeights = {}, extraShapes = {} }) {
-    const expr = this.expressions;
-    const limits = expr.limits;
-    const mouthSet = new Set(limits.emotionMouthShapes || []);
-    const smileSet = new Set(limits.emotionSmileShapes || []);
-
-    let mouthDamp = 0.0;
-    let smileDamp = 0.0;
-    const pbmWeight = visemeWeights.PBM || 0.0;
-    for (const [vName, w] of Object.entries(visemeWeights)) {
-      if (w <= 0) continue;
-      const mFactor = limits.visemeEmotionMouthDamping[vName] ?? 0.5;
-      const sFactor = (limits.visemeEmotionSmileDamping || {})[vName] ?? 0.25;
-      mouthDamp = Math.max(mouthDamp, Math.min(1.0, w * mFactor));
-      smileDamp = Math.max(smileDamp, Math.min(1.0, w * sFactor));
-    }
-
-    const out = {};
-
-    // Upper-face / cheek / brow expressions stay vivid (1.15x boost) while mouth yields cleanly to visemes
-    for (const [eName, ew] of Object.entries(emotionWeights)) {
-      if (ew <= 1e-4) continue;
-      const emo = expr.emotions[eName];
-      if (!emo) continue;
-      for (const [shape, val] of Object.entries(emo.shapes)) {
-        let scale = 1.15;
-        if (smileSet.has(shape)) {
-          scale = 1.0 - smileDamp * 0.85;
-        } else if (mouthSet.has(shape)) {
-          scale = 1.0 - mouthDamp;
-        }
-        out[shape] = (out[shape] || 0) + val * ew * scale;
-      }
-    }
-
-    // Distinct, articulate viseme shapes (amplified slightly for clear mobile readability)
-    for (const [vName, vw] of Object.entries(visemeWeights)) {
-      if (vw <= 1e-4) continue;
-      const vis = expr.visemes[vName];
-      if (!vis) continue;
-      for (const [shape, val] of Object.entries(vis.shapes)) {
-        const gain = vName === "PBM" ? 1.25 : 1.14;
-        out[shape] = (out[shape] || 0) + val * vw * gain;
-      }
-    }
-
-    for (const [shape, val] of Object.entries(extraShapes)) {
-      // During speech, avoid overriding mouth visemes with action mouth shapes
-      if (Object.keys(visemeWeights).length > 0 && mouthSet.has(shape) && shape !== "mouthSmile_L" && shape !== "mouthSmile_R") {
-        continue;
-      }
-      out[shape] = (out[shape] || 0) + val;
-    }
-
-    // Crisp bilabial lip closure on м/п/б: jaw closes completely, lips press together
-    if (pbmWeight > 0.05) {
-      const t = Math.min(1.0, pbmWeight / 0.65);
-      const closure = t * t * (3.0 - 2.0 * t);
-      if (out.jawOpen) out.jawOpen *= 1.0 - closure;
-      if (out.mouthLowerDown_L) out.mouthLowerDown_L *= 1.0 - closure;
-      if (out.mouthLowerDown_R) out.mouthLowerDown_R *= 1.0 - closure;
-      if (out.mouthUpperUp_L) out.mouthUpperUp_L *= 1.0 - closure;
-      if (out.mouthUpperUp_R) out.mouthUpperUp_R *= 1.0 - closure;
-      out.mouthPress_L = Math.max(out.mouthPress_L || 0, 0.78 * closure);
-      out.mouthPress_R = Math.max(out.mouthPress_R || 0, 0.78 * closure);
-      out.mouthRollLower = Math.max(out.mouthRollLower || 0, 0.24 * closure);
-      out.mouthRollUpper = Math.max(out.mouthRollUpper || 0, 0.18 * closure);
-    }
-
-    const roundSum = (out.mouthPucker || 0) + (out.mouthFunnel || 0);
-    if (roundSum > 0.35) {
-      const rNorm = Math.min(1.0, (roundSum - 0.35) / 0.65);
-      const lowDamp = 1.0 - 0.78 * rNorm;
-      if (out.mouthLowerDown_L) out.mouthLowerDown_L *= lowDamp;
-      if (out.mouthLowerDown_R) out.mouthLowerDown_R *= lowDamp;
-      if (out.mouthShrugLower) out.mouthShrugLower *= lowDamp;
-    }
-
-    if ((out.mouthClose || 0) > 0) {
-      out.mouthClose = Math.min(out.mouthClose, (out.jawOpen || 0) * 0.9);
-    }
-
-    for (const [shape, val] of Object.entries(out)) {
-      const maxW = limits.maxWeights[shape] ?? limits.defaultMax;
-      out[shape] = Math.max(0.0, Math.min(maxW, val));
-    }
-
-    return out;
-  }
-
-  applyFrame({ shapes = {}, head = { yaw: 0, pitch: 0, roll: 0 }, eyes = { yaw: 0, pitch: 0 } }) {
-    this._lastAppliedShapes = shapes;
-    for (const mesh of this.headMeshes) {
-      mesh.morphTargetInfluences.fill(0);
-      const dict = mesh.morphTargetDictionary;
-      for (const [name, val] of Object.entries(shapes)) {
-        const idx = dict[name];
-        if (idx !== undefined) {
-          mesh.morphTargetInfluences[idx] = val;
-        }
-      }
-    }
-
-    const yaw = head.yaw || 0;
-    const pitch = head.pitch || 0;
-    const roll = head.roll || 0;
-
-    if (this.neckBone && this.headBone) {
-      this.neckBone.rotation.set(pitch * 0.42, yaw * 0.42, roll * 0.42, "YXZ");
-      this.headBone.rotation.set(pitch * 0.58, yaw * 0.58, roll * 0.58, "YXZ");
-    } else if (this.headRig) {
-      this.headRig.rotation.set(pitch, yaw, roll, "YXZ");
-    }
-
-    if (this.eyeL && this.eyeR) {
-      const ey = eyes.yaw || 0;
-      const ep = eyes.pitch || 0;
-      this.eyeL.rotation.set(ep, ey, 0, "YXZ");
-      this.eyeR.rotation.set(ep, ey, 0, "YXZ");
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // DIALOGUE & CHARACTER BEHAVIOR HOOKS (Jess Card #9)
-  // ------------------------------------------------------------------
-
-  /**
-   * Set dialogue phase: 'idle' | 'listening' | 'thinking' | 'speaking'.
-   */
   setDialogueState(state) {
-    if (!["idle", "listening", "thinking", "speaking"].includes(state)) return;
-    if (this._dialogueState === state) return;
-    this._dialogueState = state;
-    this._dialogueStateTime = 0;
-
-    if (state === "idle") {
-      this.setViseme("rest", 0);
-      this.setEmotion("warm", 0.55, { transitionSpeed: 4.5 });
-      this.setGazeTarget({ yaw: 0, pitch: 0 });
-    } else if (state === "listening") {
-      this.setViseme("rest", 0);
-      this.setEmotion("warm", 0.72, { transitionSpeed: 6.5 });
-      this.setGazeTarget({ yaw: 0, pitch: 0 });
+    this._dialogueState = state || "idle";
+    if (this.director) this.director.setDialogueState(this._dialogueState);
+    if (state === "listening") {
+      this.setViseme("rest", 1.0);
     } else if (state === "thinking") {
-      this.setViseme("rest", 0);
-      // Card #9 6-11s: slight one-brow arch, gaze briefly shifts aside then returns
-      this.setEmotion("thinking", 0.9, { transitionSpeed: 7.0 });
-      this.playAction("brow.arch");
-      this.glance({ yaw: 0.15, pitch: -0.04, duration: 0.85 });
-    } else if (state === "speaking") {
-      this.setGazeTarget({ yaw: 0, pitch: 0 });
+      this.setEmotion("thinking", 0.72, { transitionSpeed: 4.5 });
     }
   }
 
-  /**
-   * Feed live user mic RMS level (0..1) while listening so Jess responds with subtle attentive cues.
-   */
   setUserSpeechLevel(level) {
-    this._userSpeechLevel = Math.max(0, Math.min(1, Number(level) || 0));
+    if (this.director) this.director.setUserSpeechLevel(level);
   }
 
-  /**
-   * Immediately interrupt active speech/action/visemes without resuming them.
-   * Per Card #9 (19-23s): stop visemes & active gesture smoothly while letting any in-progress blink finish.
-   */
   interrupt() {
-    this._targetVisemeWeights = {};
-    this._visemeSpeed = 28.0;
+    this.setViseme("rest", 1.0);
     this._activeAction = null;
-    this._activeNod = null;
-    this._activeGlance = null;
-    this._targetExtraShapes = {};
-    this._gazeTarget = { yaw: 0, pitch: 0 };
-    // Notice: this._blinkPhase is intentionally untouched so an in-progress blink completes cleanly!
-    this.setDialogueState("listening");
+    this.setEmotion("calm", 0.85, { transitionSpeed: 10.0 });
+    this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
+    if (this.director) {
+      this.director.gazeKey = null;
+      this.director.gazeWeight = 0;
+      this.director.setDialogueState("listening");
+    }
   }
 
-  /**
-   * Trigger a named Jess Behavior 1.0.0 action ID (e.g., 'brow.arch', 'eyes.wry', 'gaze.recall', 'nod').
-   */
-  playAction(id, options = {}) {
-    if (!id) return false;
-    const key = String(id).trim().toLowerCase();
-    this._lastActionId = key;
+  playAction(rawId, options = {}) {
+    if (!rawId) return false;
+    const id = ACTION_ALIASES[rawId] || rawId;
+    const isSpeaking = this._isSpeakingNow();
+    if (isSpeaking && OUT_OF_SPEECH_ONLY.has(id) && !options.force) {
+      return false;
+    }
 
-    if (key === "blink") {
-      this.triggerBlink();
-      return true;
-    }
-    if (key === "nod") {
-      this.nod({ strength: options.strength || 0.068, duration: options.duration || 0.46 });
-      return true;
-    }
-    if (key === "gaze.aside") {
-      this.glance({ yaw: options.side === "left" ? -0.18 : 0.18, pitch: 0, duration: options.duration || 0.75 });
-      return true;
-    }
-    if (key === "gaze.recall") {
-      this.glance({ yaw: 0.16, pitch: -0.07, duration: options.duration || 0.8 });
-      return true;
-    }
-    if (key === "gaze.lower") {
-      this.glance({ yaw: 0.04, pitch: 0.12, duration: options.duration || 0.75 });
-      return true;
-    }
-    if (key === "gaze.up") {
-      this.glance({ yaw: -0.05, pitch: -0.12, duration: options.duration || 0.7 });
-      return true;
-    }
-    if (key === "gaze.return") {
-      this._activeGlance = null;
-      this.setGazeTarget({ yaw: 0, pitch: 0 });
+    this._lastActionId = id;
+    if (this.director) this.director.notifyActionPlayed(id);
+
+    if (id === "blink") {
+      if (this.director) this.director.triggerBlink();
       return true;
     }
 
-    const recipe = ACTION_RECIPES[key];
-    if (!recipe) return false;
+    const meta = this.manifest?.actions?.[id];
+    const isMotion = MOTION_ONLY_ACTIONS.has(id);
+    if (!meta && !isMotion) return false;
 
-    this._activeAction = {
-      id: key,
-      t: 0,
-      duration: options.duration || recipe.duration,
-      shapes: recipe.shapes || {},
-      head: recipe.head || { yaw: 0, pitch: 0, roll: 0 },
-      intensity: options.intensity ?? 1.0,
+    const side = options.side || (meta?.frameAlt && Math.random() < 0.5 ? "alt" : "primary");
+    const useAlt = side === "alt" && !!meta?.frameAlt;
+    const framePath = useAlt ? meta.frameAlt : meta?.frame || null;
+    const frameMidPath = useAlt ? (meta?.frameAltMid || null) : (meta?.frameMid || null);
+    const anchorKey = useAlt ? `act:${id}:alt` : `act:${id}`;
+    const sideSign = side === "alt" || side === "left" ? -1 : 1;
+
+    const duration = Math.max(0.2, Number(options.duration) || meta?.duration || 1.0);
+    const strength = clamp(Number(options.strength ?? 1.0), 0.1, 1.0);
+
+    // Pre-decode frame before starting timer if not yet cached, preventing mid-action pop/flicker
+    const startAction = () => {
+      this._activeAction = {
+        id,
+        isMotion,
+        framePath,
+        frameMidPath,
+        anchorKey,
+        sideSign,
+        duration,
+        strength,
+        t: 0,
+      };
     };
+
+    if (!isMotion && framePath && !this._images.has(framePath)) {
+      const loaders = [this._loadImage(framePath)];
+      if (frameMidPath) loaders.push(this._loadImage(frameMidPath));
+      Promise.all(loaders).then(startAction).catch(() => {});
+    } else {
+      startAction();
+    }
     return true;
   }
 
-  // ------------------------------------------------------------------
-  // LIVE INTERACTIVE CONTROL API
-  // ------------------------------------------------------------------
-
   setIdleEnabled(enabled) {
-    this._idleEnabled = !!enabled;
+    if (this.director) this.director.setIdleEnabled(enabled);
   }
 
   setEmotion(emotionName, intensity = 1.0, { transitionSpeed } = {}) {
-    if (transitionSpeed !== undefined) this._emotionSpeed = transitionSpeed;
-    const clamped = Math.max(0, Math.min(1, intensity));
-    if (emotionName === "neutral" || clamped <= 0) {
-      this._targetEmotionWeights = { neutral: 1.0 };
-    } else if (clamped < 1.0) {
-      this._targetEmotionWeights = { [emotionName]: clamped, neutral: 1.0 - clamped };
-    } else {
-      this._targetEmotionWeights = { [emotionName]: 1.0 };
+    const key = String(emotionName || "calm").toLowerCase();
+    const mapped = EMOTION_MAP[key] || EMOTION_MAP.calm;
+    this._targetEmotionRaw = key;
+    this._targetEmotion = mapped.base;
+    this._targetEmotionIntensity = clamp(intensity * mapped.gain, 0, 1);
+    this._activeFamily = mapped.family;
+    if (transitionSpeed != null) {
+      this._emotionSpeed = Math.max(1.5, Number(transitionSpeed));
     }
   }
 
   setEmotionWeights(weightsMap, { transitionSpeed } = {}) {
-    if (transitionSpeed !== undefined) this._emotionSpeed = transitionSpeed;
-    this._targetEmotionWeights = { ...weightsMap };
+    if (!weightsMap || typeof weightsMap !== "object") return;
+    let bestKey = "calm";
+    let bestVal = 0;
+    for (const [k, v] of Object.entries(weightsMap)) {
+      if (v > bestVal) {
+        bestVal = v;
+        bestKey = k;
+      }
+    }
+    this.setEmotion(bestKey, bestVal || 1.0, { transitionSpeed });
   }
 
   setViseme(visemeName, weight = 1.0) {
-    if (!visemeName || visemeName === "rest" || weight <= 0) {
-      this._targetVisemeWeights = {};
-    } else {
-      this._targetVisemeWeights = { [visemeName]: Math.max(0, Math.min(1.2, weight)) };
+    for (const v of VISEME_LIST) this._targetVisemes[v] = 0;
+    const key = VISEME_LIST.includes(visemeName) ? visemeName : "rest";
+    this._targetVisemes[key] = clamp(weight, 0, 1);
+  }
+
+  setVisemeWeights(weightsMap = {}) {
+    let any = false;
+    for (const v of VISEME_LIST) {
+      const val = clamp(Number(weightsMap[v] || 0), 0, 1);
+      this._targetVisemes[v] = val;
+      if (v !== "rest" && val > 0.02) any = true;
     }
+    if (!any) this._targetVisemes.rest = 1;
   }
 
-  setVisemeWeights(weightsMap) {
-    this._targetVisemeWeights = { ...weightsMap };
-  }
+  setExtraShapes() {}
 
-  setExtraShapes(shapesMap) {
-    this._targetExtraShapes = { ...shapesMap };
-  }
-
-  setHeadTarget(rot) {
-    this._headOverride = rot ? { yaw: rot.yaw || 0, pitch: rot.pitch || 0, roll: rot.roll || 0 } : null;
+  setHeadTarget(rot = {}) {
+    if (rot.yaw != null) this._headTarget.yaw = clamp(rot.yaw, -0.30, 0.30);
+    if (rot.pitch != null) this._headTarget.pitch = clamp(rot.pitch, -0.22, 0.22);
+    if (rot.roll != null) this._headTarget.roll = clamp(rot.roll, -0.20, 0.20);
   }
 
   setGazeTarget({ yaw = 0, pitch = 0 } = {}) {
-    this._gazeTarget = { yaw, pitch };
+    if (!this.director) return;
+    if (Math.abs(yaw) < 0.08 && Math.abs(pitch) < 0.08) {
+      this.director.gazeKey = null;
+      this.director.gazeWeight = 0;
+      return;
+    }
+    let key = "gaze_up";
+    if (pitch > 0.1 && yaw > 0.08) key = "gaze_up_right";
+    else if (pitch > 0.1 && yaw < -0.08) key = "gaze_up_left";
+    else if (pitch > 0.12) key = "gaze_up";
+    else if (pitch < -0.12) key = "gaze_down";
+    else if (yaw > 0.08) key = "gaze_right";
+    else key = "gaze_left";
+    this.director.triggerGlance({ key, duration: 0.7 });
   }
 
   glance({ yaw = 0.16, pitch = -0.04, duration = 0.42 } = {}) {
-    this._activeGlance = { yaw, pitch, t: 0, duration };
+    const key = pitch > 0.08 ? "gaze_up" : yaw >= 0 ? "gaze_right" : "gaze_left";
+    if (this.director) this.director.triggerGlance({ key, duration });
   }
 
   triggerBlink() {
-    this._blinkPhase = 0;
+    if (this.director) this.director.triggerBlink();
   }
 
-  nod({ strength = 0.068, duration = 0.46 } = {}) {
-    this._activeNod = { strength, t: 0, duration };
-  }
-
-  getDebugState() {
-    return {
-      dialogueState: this._dialogueState,
-      targetEmotions: { ...this._targetEmotionWeights },
-      currentEmotions: { ...this._currentEmotionWeights },
-      targetVisemes: { ...this._targetVisemeWeights },
-      currentVisemes: { ...this._currentVisemeWeights },
-      activeAction: this._activeAction ? this._activeAction.id : null,
-      lastActionId: this._lastActionId,
-      appliedShapes: { ...this._lastAppliedShapes },
-      head: { ...this._currentHead },
-      gaze: { ...this._currentGaze },
-      blinking: this._blinkPhase >= 0,
-    };
+  nod({ strength = 1.0, duration = 0.56 } = {}) {
+    this.playAction("head.nod", { strength, duration });
   }
 
   setMouthFromAudioLevel(level) {
-    this._audioMouthLevel = Math.max(0, Math.min(1, level));
+    const lvl = clamp(Number(level) || 0, 0, 1);
+    if (lvl < 0.04) this.setViseme("rest", 1.0);
+    else if (lvl < 0.22) this.setViseme("TDNL", lvl * 3.5);
+    else if (lvl < 0.48) this.setViseme("E", Math.min(1, lvl * 1.8));
+    else this.setViseme("A", Math.min(1, lvl * 1.35));
   }
 
   attachAudioElement(audioEl) {
-    if (!this._audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      this._audioCtx = new AC();
-    }
-    if (this._audioCtx.state === "suspended") this._audioCtx.resume();
-    this._analyser = this._audioCtx.createAnalyser();
-    this._analyser.fftSize = 256;
-    this._audioData = new Uint8Array(this._analyser.frequencyBinCount);
-    this._audioSource = this._audioCtx.createMediaElementSource(audioEl);
-    this._audioSource.connect(this._analyser);
-    this._analyser.connect(this._audioCtx.destination);
+    this._audioEl = audioEl;
   }
 
-  startLiveLoop() {
-    if (this._liveRunning) return;
-    this._liveRunning = true;
-    this._lastTimeMs = performance.now();
-    const tick = (nowMs) => {
-      if (!this._liveRunning) return;
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - this._lastTimeMs) / 1000));
-      this._lastTimeMs = nowMs;
-      this.stepLive(dt);
-      this._liveRafId = requestAnimationFrame(tick);
+  composeShapes({ visemeWeights = {}, emotionWeights = {} } = {}) {
+    this.setVisemeWeights(visemeWeights);
+    if (Object.keys(emotionWeights).length) this.setEmotionWeights(emotionWeights);
+    return {};
+  }
+
+  applyFrame({ head, eyes } = {}) {
+    if (head) this.setHeadTarget(head);
+    if (eyes) this.setGazeTarget(eyes);
+    this._step(1 / 60);
+    if (this._ready) this._renderFrame();
+  }
+
+  /**
+   * Computes compatible shape telemetry (jawOpen, mouthPress_L) plus rich Jess runtime debug info.
+   */
+  getDebugState() {
+    const cv = this._curVisemes;
+    const pbm = cv.PBM || 0;
+    const fv = cv.FV || 0;
+    const rawJaw =
+      (cv.A || 0) * 0.72 +
+      (cv.O || 0) * 0.54 +
+      (cv.KGH || 0) * 0.46 +
+      (cv.TDNL || 0) * 0.34 +
+      (cv.E || 0) * 0.30 +
+      (cv.R || 0) * 0.26 +
+      (cv.U || 0) * 0.24 +
+      (cv.SHZH || 0) * 0.22 +
+      (this._activeAction?.id === "jaw.drop" ? 0.85 : 0);
+    // Strict PBM closure suppresses jawOpen
+    const jawOpen = pbm > 0.35 ? clamp(rawJaw * (1 - pbm), 0, 0.08) : clamp(rawJaw, 0, 1);
+    const mouthPress = clamp(pbm * 0.96 + fv * 0.35, 0, 1);
+
+    const targetEmotions = {};
+    if (this._targetEmotionRaw) {
+      targetEmotions[this._targetEmotionRaw] = Number(this._targetEmotionIntensity.toFixed(2));
+    }
+    targetEmotions[this._targetEmotion] = Number(this._targetEmotionIntensity.toFixed(2));
+
+    return {
+      ready: this._ready,
+      webgl: this._glReady,
+      fps: this._fps,
+      dialogueState: this._dialogueState,
+      emotion: this._curEmotion,
+      emotionRaw: this._targetEmotionRaw,
+      emotionIntensity: Number(this._curEmotionIntensity.toFixed(2)),
+      visemeFamily: this._activeFamily,
+      activeAction: this._activeAction?.id || null,
+      lastActionId: this._lastActionId,
+      blinkPhase: Number((this.director?.blinkPhase || 0).toFixed(2)),
+      gazeKey: this.director?.gazeKey || null,
+      loadedImages: this._images.size,
+      targetEmotions,
+      appliedShapes: {
+        jawOpen: Number(jawOpen.toFixed(3)),
+        mouthPress_L: Number(mouthPress.toFixed(3)),
+        mouthPress_R: Number(mouthPress.toFixed(3)),
+      },
+      currentVisemes: Object.fromEntries(
+        VISEME_LIST.filter((v) => (cv[v] || 0) > 0.02).map((v) => [v, Number(cv[v].toFixed(2))])
+      ),
     };
-    this._liveRafId = requestAnimationFrame(tick);
   }
 
-  stopLiveLoop() {
-    this._liveRunning = false;
-    if (this._liveRafId !== null) {
-      cancelAnimationFrame(this._liveRafId);
-      this._liveRafId = null;
+  // ==================== Internal Step & Compositor ====================
+
+  _isSpeakingNow() {
+    if (this._dialogueState === "speaking") return true;
+    for (const v of VISEME_LIST) {
+      if (v !== "rest" && (this._curVisemes[v] > 0.08 || this._targetVisemes[v] > 0.08)) {
+        return true;
+      }
     }
+    return false;
   }
 
-  stepLive(dt) {
-    if (!this.expressions) return;
-    this._elapsed += dt;
-    this._dialogueStateTime += dt;
+  _step(dt) {
+    this._clock += dt;
 
-    const dampMap = (cur, tgt, speed) => {
-      const alpha = 1 - Math.exp(-speed * dt);
-      const keys = new Set([...Object.keys(cur), ...Object.keys(tgt)]);
-      for (const k of keys) {
-        const v = (cur[k] || 0) + ((tgt[k] || 0) - (cur[k] || 0)) * alpha;
-        if (Math.abs(v) < 1e-4 && !(k in tgt)) delete cur[k];
-        else cur[k] = v;
+    // 1. Smooth emotion transition (through neutral -> target)
+    const eAlpha = 1 - Math.exp(-this._emotionSpeed * dt);
+    if (this._curEmotion !== this._targetEmotion) {
+      this._curEmotionIntensity = Math.max(0, this._curEmotionIntensity - dt * this._emotionSpeed * 0.55);
+      if (this._curEmotionIntensity <= 0.06) {
+        this._curEmotion = this._targetEmotion;
       }
-    };
-
-    dampMap(this._currentEmotionWeights, this._targetEmotionWeights, this._emotionSpeed);
-    dampMap(this._currentVisemeWeights, this._targetVisemeWeights, this._visemeSpeed);
-    dampMap(this._currentExtraShapes, this._targetExtraShapes, 16.0);
-
-    // Optional live audio analyser RMS -> smooth mouth opening
-    let audioLevel = this._audioMouthLevel;
-    if (this._analyser && this._audioData) {
-      this._analyser.getByteTimeDomainData(this._audioData);
-      let sum = 0;
-      for (let i = 0; i < this._audioData.length; i++) {
-        const s = (this._audioData[i] - 128) / 128;
-        sum += s * s;
-      }
-      const rms = Math.sqrt(sum / this._audioData.length);
-      audioLevel = Math.max(audioLevel, Math.min(1, Math.max(0, (rms - 0.015) * 4.5)));
+    } else {
+      this._curEmotionIntensity += (this._targetEmotionIntensity - this._curEmotionIntensity) * eAlpha;
     }
 
-    // Irregular natural blink envelope (160ms full closure)
-    let blinkVal = 0;
-    if (this._idleEnabled) {
-      this._blinkTimer += dt;
-      if (this._blinkPhase < 0 && this._blinkTimer >= this._nextBlinkIn) {
-        this._blinkPhase = 0;
-        this._blinkTimer = 0;
-        this._nextBlinkIn = 2.4 + Math.random() * 2.8;
-      }
-    }
-    if (this._blinkPhase >= 0) {
-      this._blinkPhase += dt / 0.16;
-      if (this._blinkPhase >= 1.0) {
-        this._blinkPhase = -1;
-      } else {
-        blinkVal = Math.sin(this._blinkPhase * Math.PI);
-      }
+    // 2. Viseme smoothing (snappy PBM closure)
+    const pbmSnap = this._targetVisemes.PBM > 0.4 ? 36.0 : this._visemeSpeed;
+    const vAlpha = 1 - Math.exp(-pbmSnap * dt);
+    for (const v of VISEME_LIST) {
+      this._curVisemes[v] += (this._targetVisemes[v] - this._curVisemes[v]) * vAlpha;
     }
 
-    const extra = { ...this._currentExtraShapes };
-    if (blinkVal > 1e-3) {
-      extra.eyeBlink_L = Math.max(extra.eyeBlink_L || 0, blinkVal);
-      extra.eyeBlink_R = Math.max(extra.eyeBlink_R || 0, blinkVal);
-    }
-
-    // Active one-shot Jess action envelope (smooth attack, hold, release)
-    let actionHead = { yaw: 0, pitch: 0, roll: 0 };
+    // 3. Active action progress
+    let motion = { yaw: 0, pitch: 0, roll: 0, zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
     if (this._activeAction) {
       this._activeAction.t += dt;
-      const u = this._activeAction.t / Math.max(0.08, this._activeAction.duration);
-      if (u >= 1.0) {
-        this._activeAction = null;
-      } else {
-        const env = u < 0.22
-          ? u / 0.22
-          : u < 0.65
-            ? 1.0
-            : (1.0 - u) / 0.35;
-        const w = Math.max(0, Math.min(1, env)) * this._activeAction.intensity;
-        for (const [shape, val] of Object.entries(this._activeAction.shapes)) {
-          extra[shape] = Math.max(extra[shape] || 0, val * w);
-        }
-        actionHead.yaw += (this._activeAction.head.yaw || 0) * w;
-        actionHead.pitch += (this._activeAction.head.pitch || 0) * w;
-        actionHead.roll += (this._activeAction.head.roll || 0) * w;
+      const u = clamp(this._activeAction.t / this._activeAction.duration, 0, 1);
+      if (this._activeAction.isMotion) {
+        const m = evalMotionAction(this._activeAction.id, u, this._activeAction.sideSign);
+        const st = this._activeAction.strength;
+        motion = {
+          yaw: m.yaw * st,
+          pitch: m.pitch * st,
+          roll: m.roll * st,
+          zoom: m.zoom * st,
+          shiftX: m.shiftX * st,
+          shoulderL: m.shoulderL * st,
+          shoulderR: m.shoulderR * st,
+        };
       }
+      if (u >= 1) this._activeAction = null;
     }
 
-    // Subtle attentive eyebrow lift while user is speaking in listening mode
-    if (this._dialogueState === "listening" && this._userSpeechLevel > 0.08) {
-      const att = Math.min(0.28, this._userSpeechLevel * 0.35);
-      extra.browInnerUp_L = (extra.browInnerUp_L || 0) + att;
-      extra.browInnerUp_R = (extra.browInnerUp_R || 0) + att * 0.85;
+    // 4. Behavior director
+    if (this.director) {
+      const suggested = this.director.update(dt, {
+        isSpeaking: this._isSpeakingNow(),
+        hasActiveAction: !!this._activeAction,
+      });
+      if (suggested) this.playAction(suggested.id, suggested.options);
     }
 
-    if (audioLevel > 0.02 && Object.keys(this._currentVisemeWeights).length === 0) {
-      extra.jawOpen = (extra.jawOpen || 0) + audioLevel * 0.38;
-      extra.mouthLowerDown_L = (extra.mouthLowerDown_L || 0) + audioLevel * 0.12;
-      extra.mouthLowerDown_R = (extra.mouthLowerDown_R || 0) + audioLevel * 0.12;
-    }
+    // 5. Smooth head & body damping (zero idle left-right wandering!)
+    const hAlpha = 1 - Math.exp(-9.0 * dt);
+    this._headCur.yaw += (this._headTarget.yaw + motion.yaw - this._headCur.yaw) * hAlpha;
+    this._headCur.pitch += (this._headTarget.pitch + motion.pitch - this._headCur.pitch) * hAlpha;
+    this._headCur.roll += (this._headTarget.roll + motion.roll - this._headCur.roll) * hAlpha;
 
-    const shapes = this.composeShapes({
-      visemeWeights: this._currentVisemeWeights,
-      emotionWeights: this._currentEmotionWeights,
-      extraShapes: extra,
-    });
-
-    // Head target: explicit override or weighted emotion headOffsets + active action head
-    let targetHead = { yaw: actionHead.yaw, pitch: actionHead.pitch, roll: actionHead.roll };
-    if (this._headOverride) {
-      targetHead.yaw += this._headOverride.yaw;
-      targetHead.pitch += this._headOverride.pitch;
-      targetHead.roll += this._headOverride.roll;
-    } else {
-      for (const [eName, w] of Object.entries(this._currentEmotionWeights)) {
-        const off = this.expressions.emotions[eName]?.headOffset;
-        if (!off || w <= 1e-4) continue;
-        targetHead.yaw += (off.yaw || 0) * w;
-        targetHead.pitch += (off.pitch || 0) * w;
-        targetHead.roll += (off.roll || 0) * w;
-      }
-    }
-
-    // Dialogue-aware living head & gaze motion
-    if (this._idleEnabled) {
-      const t = this._elapsed;
-      const breathAmp = this._dialogueState === "speaking" ? 1.45 : 1.0;
-      targetHead.pitch += Math.sin(t * 1.18) * 0.014 * breathAmp;
-      targetHead.yaw += Math.sin(t * 0.65) * 0.015 * breathAmp;
-      targetHead.roll += Math.sin(t * 0.85 + 1.2) * 0.013 * breathAmp;
-
-      // Occasional subtle gaze shift while listening or idle
-      this._glanceTimer += dt;
-      if (!this._activeGlance && this._glanceTimer >= this._nextGlanceIn && this._dialogueState !== "thinking") {
-        this._glanceTimer = 0;
-        this._nextGlanceIn = this._dialogueState === "listening" ? 5.5 + Math.random() * 4.5 : 8.5 + Math.random() * 6.0;
-        const dir = Math.random() < 0.5 ? -1 : 1;
-        this.glance({ yaw: dir * (0.10 + Math.random() * 0.05), pitch: -0.02, duration: 0.42 });
-      }
-    }
-
-    if (this._activeNod) {
-      this._activeNod.t += dt;
-      const u = this._activeNod.t / this._activeNod.duration;
-      if (u >= 1.0) {
-        this._activeNod = null;
-      } else {
-        targetHead.pitch += Math.sin(u * Math.PI) * this._activeNod.strength;
-      }
-    }
-
-    const headAlpha = 1 - Math.exp(-5.5 * dt);
-    this._currentHead.yaw += (targetHead.yaw - this._currentHead.yaw) * headAlpha;
-    this._currentHead.pitch += (targetHead.pitch - this._currentHead.pitch) * headAlpha;
-    this._currentHead.roll += (targetHead.roll - this._currentHead.roll) * headAlpha;
-
-    let targetGaze = { ...this._gazeTarget };
-    if (this._activeGlance) {
-      this._activeGlance.t += dt;
-      const u = this._activeGlance.t / this._activeGlance.duration;
-      if (u >= 1.0) {
-        this._activeGlance = null;
-      } else {
-        const env = Math.sin(u * Math.PI);
-        targetGaze.yaw += this._activeGlance.yaw * env;
-        targetGaze.pitch += this._activeGlance.pitch * env;
-      }
-    }
-
-    const gazeAlpha = 1 - Math.exp(-12.0 * dt);
-    this._currentGaze.yaw += (targetGaze.yaw - this._currentGaze.yaw) * gazeAlpha;
-    this._currentGaze.pitch += (targetGaze.pitch - this._currentGaze.pitch) * gazeAlpha;
-
-    this.applyFrame({
-      shapes,
-      head: this._currentHead,
-      eyes: this._currentGaze,
-    });
-    this.renderer.render(this.scene, this.camera);
+    this._bodyCur.zoom += (motion.zoom - this._bodyCur.zoom) * hAlpha;
+    this._bodyCur.shiftX += (motion.shiftX - this._bodyCur.shiftX) * hAlpha;
+    this._bodyCur.shoulderL += (motion.shoulderL - this._bodyCur.shoulderL) * hAlpha;
+    this._bodyCur.shoulderR += (motion.shoulderR - this._bodyCur.shoulderR) * hAlpha;
   }
 
-  evaluateAt(t) {
-    if (!this.timeline || !this.expressions) return null;
-    const tl = this.timeline;
+  _drawFeatheredPatch(patchImg, box, anchorRef, anchorCur, scratchCanvas, scratchCtx, maskCanvas, alpha) {
+    if (!patchImg || alpha <= 0.01) return;
+    const { w, h, x, y } = box;
+    scratchCtx.clearRect(0, 0, w, h);
+    scratchCtx.globalCompositeOperation = "source-over";
+    scratchCtx.globalAlpha = 1;
+    scratchCtx.drawImage(patchImg, 0, 0, w, h);
+    scratchCtx.globalCompositeOperation = "destination-in";
+    scratchCtx.drawImage(maskCanvas, 0, 0, w, h);
+    scratchCtx.globalCompositeOperation = "source-over";
 
-    const visemeWeights = {};
-    for (const ev of tl.visemes) {
-      if (t >= ev.start && t <= ev.end) {
-        const d = ev.end - ev.start;
-        const ramp = Math.min(0.035, d * 0.35);
-        let w = 1.0;
-        if (t - ev.start < ramp) w = (t - ev.start) / ramp;
-        else if (ev.end - t < ramp) w = (ev.end - t) / ramp;
-        visemeWeights[ev.viseme] = Math.max(visemeWeights[ev.viseme] || 0, w * (ev.weight ?? 1.0));
+    const dx = anchorCur && anchorRef ? clamp(anchorCur.cx - anchorRef.cx, -14, 14) : 0;
+    const dy = anchorCur && anchorRef ? clamp(anchorCur.cy - anchorRef.cy, -14, 14) : 0;
+
+    this._compCtx.save();
+    this._compCtx.globalAlpha = clamp(alpha, 0, 1);
+    this._compCtx.drawImage(scratchCanvas, Math.round(x + dx), Math.round(y + dy), w, h);
+    this._compCtx.restore();
+  }
+
+  _renderComposite() {
+    if (!this.manifest) return false;
+    const ctx = this._compCtx;
+    const W = this._compCanvas.width;
+    const H = this._compCanvas.height;
+
+    const neutralImg = this._getImg(this.manifest.neutral);
+    if (!neutralImg) return false;
+
+    // Detect active speech visemes up front
+    let top1 = null, w1 = 0, top2 = null, w2 = 0;
+    for (const v of VISEME_LIST) {
+      if (v === "rest") continue;
+      const w = this._curVisemes[v] || 0;
+      if (w > w1) {
+        top2 = top1; w2 = w1;
+        top1 = v; w1 = w;
+      } else if (w > w2) {
+        top2 = v; w2 = w;
+      }
+    }
+    const mouthActive = !!(top1 && w1 > 0.05);
+
+    // 1. Base neutral frame
+    ctx.globalAlpha = 1;
+    ctx.drawImage(neutralImg, 0, 0, W, H);
+
+    // 2. Two-stage emotion blend (neutral -> emo_50 -> emo_full)
+    // When speaking during extreme open-mouth emotions (laughter/surprise), gently cap base intensity
+    // at ~0.62 so wide laughing teeth never peek outside the feathered viseme mouth patch!
+    let activeAnchorKey = "neutral";
+    const emoEntry = this.manifest.emotions?.[this._curEmotion];
+    let ei = clamp(this._curEmotionIntensity, 0, 1);
+    if (mouthActive && (this._curEmotion === "laughter" || this._curEmotion === "surprise")) {
+      ei = Math.min(ei, 0.62);
+    }
+
+    if (emoEntry && ei > 0.02) {
+      const fullImg = this._getImg(emoEntry.full);
+      const midImg = emoEntry.mid ? this._getImg(emoEntry.mid) : null;
+      if (midImg && fullImg) {
+        if (ei <= 0.5) {
+          ctx.globalAlpha = ei * 2.0;
+          ctx.drawImage(midImg, 0, 0, W, H);
+          activeAnchorKey = ei > 0.25 ? `emo:${this._curEmotion}_50` : "neutral";
+        } else {
+          ctx.globalAlpha = 1;
+          ctx.drawImage(midImg, 0, 0, W, H);
+          ctx.globalAlpha = (ei - 0.5) * 2.0;
+          ctx.drawImage(fullImg, 0, 0, W, H);
+          activeAnchorKey = `emo:${this._curEmotion}`;
+        }
+      } else if (fullImg) {
+        ctx.globalAlpha = ei;
+        ctx.drawImage(fullImg, 0, 0, W, H);
+        activeAnchorKey = ei > 0.4 ? `emo:${this._curEmotion}` : "neutral";
       }
     }
 
-    const emotionWeights = {};
-    for (const ev of tl.emotions) {
-      const fade = ev.fade ?? 0.28;
-      if (t >= ev.start - fade && t <= ev.end + fade) {
-        let w = 1.0;
-        if (t < ev.start) w = (t - (ev.start - fade)) / fade;
-        else if (t > ev.end) w = ((ev.end + fade) - t) / fade;
-        w = w * w * (3 - 2 * w);
-        emotionWeights[ev.emotion] = Math.max(emotionWeights[ev.emotion] || 0, w * (ev.weight ?? 1.0));
+    // 3. Two-stage Facial Action overlay (01-35) with _50 intermediate support to eliminate ghosting
+    let actAlpha = 0;
+    if (this._activeAction && !this._activeAction.isMotion && this._activeAction.framePath) {
+      const actImg = this._getImg(this._activeAction.framePath);
+      const midImg = this._activeAction.frameMidPath ? this._getImg(this._activeAction.frameMidPath) : null;
+      if (actImg) {
+        const u = clamp(this._activeAction.t / this._activeAction.duration, 0, 1);
+        const rawEnv = u < 0.24 ? u / 0.24 : u > 0.72 ? (1 - u) / 0.28 : 1.0;
+        actAlpha = clamp(smoothstep01(rawEnv) * this._activeAction.strength, 0, 1);
+
+        if (midImg) {
+          if (actAlpha <= 0.5) {
+            ctx.globalAlpha = actAlpha * 2.0;
+            ctx.drawImage(midImg, 0, 0, W, H);
+          } else {
+            ctx.globalAlpha = 1;
+            ctx.drawImage(midImg, 0, 0, W, H);
+            ctx.globalAlpha = (actAlpha - 0.5) * 2.0;
+            ctx.drawImage(actImg, 0, 0, W, H);
+          }
+        } else {
+          ctx.globalAlpha = actAlpha;
+          ctx.drawImage(actImg, 0, 0, W, H);
+        }
+
+        if (actAlpha > 0.45 && this.manifest.anchors?.[this._activeAction.anchorKey]) {
+          activeAnchorKey = this._activeAction.anchorKey;
+        }
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    const refAnchors = this.manifest.anchors?.neutral;
+    const curAnchors = this.manifest.anchors?.[activeAnchorKey] || refAnchors;
+
+    // 4. Viseme mouth patch compositing
+    const famMap = this.manifest.visemes?.[this._activeFamily] || this.manifest.visemes?.neutral;
+    if (mouthActive && famMap && this.manifest.visemeBox) {
+      const p1 = this._getImg(famMap[top1]) || this._getImg(this.manifest.visemes?.neutral?.[top1]);
+      this._drawFeatheredPatch(
+        p1, this.manifest.visemeBox, refAnchors?.mouth, curAnchors?.mouth,
+        this._mouthScratch, this._mouthCtx, this._mouthMask, Math.min(1, w1 * 1.18)
+      );
+      if (top2 && w2 > 0.14 && top1 !== "PBM") {
+        const p2 = this._getImg(famMap[top2]) || this._getImg(this.manifest.visemes?.neutral?.[top2]);
+        this._drawFeatheredPatch(
+          p2, this.manifest.visemeBox, refAnchors?.mouth, curAnchors?.mouth,
+          this._mouthScratch, this._mouthCtx, this._mouthMask, Math.min(0.55, w2 * 0.65)
+        );
       }
     }
 
-    const extraShapes = {};
-    for (const b of tl.blinks || []) {
-      const half = (b.duration ?? 0.16) * 0.5;
-      if (Math.abs(t - b.time) <= half) {
-        const u = 1.0 - Math.abs(t - b.time) / half;
-        const w = Math.sin(u * Math.PI * 0.5);
-        extraShapes.eyeBlink_L = Math.max(extraShapes.eyeBlink_L || 0, w);
-        extraShapes.eyeBlink_R = Math.max(extraShapes.eyeBlink_R || 0, w);
+    // 5. Per-Emotion Eye Gaze & Blink patch compositing (ZERO double eyelid or brow smear!)
+    if (this.manifest.eyeBox && this.director) {
+      const eyeEmoKey = ei > 0.35 && this.manifest.eyesByEmotion?.[this._curEmotion]
+        ? this._curEmotion
+        : "neutral";
+      const eyeSet = this.manifest.eyesByEmotion?.[eyeEmoKey] || this.manifest.eyes;
+
+      const actId = this._activeAction?.id || "";
+      const actOwnsUpperFace = actAlpha > 0.15 && (
+        actId.startsWith("gaze.") ||
+        actId.startsWith("brow.") ||
+        actId.startsWith("eyes.") ||
+        actId.startsWith("nose.") ||
+        actId === "wink" ||
+        actId === "jaw.drop"
+      );
+
+      const gw = this.director.gazeWeight || 0;
+      const gk = this.director.gazeKey;
+      if (gk && gw > 0.03 && !actOwnsUpperFace) {
+        const gImg = this._getImg(eyeSet?.[gk]) || this._getImg(this.manifest.eyes?.[gk]);
+        this._drawFeatheredPatch(
+          gImg, this.manifest.eyeBox, refAnchors?.eyes, curAnchors?.eyes,
+          this._eyeScratch, this._eyeCtx, this._eyeMask, gw
+        );
+      }
+
+      const bp = this.director.blinkPhase || 0;
+      if (bp > 0.04 && actId !== "wink" && !(actOwnsUpperFace && actAlpha > 0.5)) {
+        const halfImg = this._getImg(eyeSet?.blink_half) || this._getImg(this.manifest.eyes?.blink_half);
+        const fullImg = this._getImg(eyeSet?.blink_full) || this._getImg(this.manifest.eyes?.blink_full);
+        if (bp < 0.45 && halfImg) {
+          this._drawFeatheredPatch(
+            halfImg, this.manifest.eyeBox, refAnchors?.eyes, curAnchors?.eyes,
+            this._eyeScratch, this._eyeCtx, this._eyeMask, clamp(bp / 0.45, 0, 1)
+          );
+        } else if (fullImg) {
+          // Draw clean full-blink patch directly (avoid stacking half + full double eyelids!)
+          const fullAlpha = bp >= 0.72 ? 1.0 : clamp((bp - 0.35) / 0.37, 0, 1);
+          this._drawFeatheredPatch(
+            fullImg, this.manifest.eyeBox, refAnchors?.eyes, curAnchors?.eyes,
+            this._eyeScratch, this._eyeCtx, this._eyeMask, fullAlpha
+          );
+        }
       }
     }
 
-    const shapes = this.composeShapes({ visemeWeights, emotionWeights, extraShapes });
+    return true;
+  }
 
-    let head = { yaw: 0, pitch: 0, roll: 0 };
-    for (const [eName, w] of Object.entries(emotionWeights)) {
-      const off = this.expressions.emotions[eName]?.headOffset;
-      if (!off) continue;
-      head.yaw += (off.yaw || 0) * w;
-      head.pitch += (off.pitch || 0) * w;
-      head.roll += (off.roll || 0) * w;
+  _renderFrame() {
+    if (!this._renderComposite()) return;
+    const breath = 0.5 - 0.5 * Math.cos(this._clock * ((2 * Math.PI) / 4.2));
+
+    if (this._glReady) {
+      this._uploadDepthTexture();
+      const gl = this._gl;
+      gl.useProgram(this._glProg);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this._glTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this._compCanvas);
+
+      gl.uniform2f(this._uLoc.canvasSize, this.canvas.width, this.canvas.height);
+      gl.uniform2f(this._uLoc.imgSize, this._compCanvas.width, this._compCanvas.height);
+      gl.uniform3f(this._uLoc.head, this._headCur.yaw, this._headCur.pitch, this._headCur.roll);
+      gl.uniform4f(
+        this._uLoc.body,
+        this._bodyCur.zoom,
+        this._bodyCur.shiftX,
+        this._bodyCur.shoulderL,
+        this._bodyCur.shoulderR
+      );
+      gl.uniform1f(this._uLoc.breath, breath);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    } else if (this._ctx2d) {
+      const ctx = this._ctx2d;
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      const iw = this._compCanvas.width;
+      const ih = this._compCanvas.height;
+      const scale = Math.max(cw / iw, ch / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      const dx = (cw - dw) * 0.5;
+      const dy = (ch - dh) * 0.14;
+      ctx.drawImage(this._compCanvas, dx, dy, dw, dh);
     }
-
-    const eyes = { yaw: 0, pitch: 0 };
-    this.applyFrame({ shapes, head, eyes });
-    this.renderer.render(this.scene, this.camera);
-    return { shapes, head, eyes };
   }
 }

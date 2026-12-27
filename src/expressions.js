@@ -23,30 +23,66 @@ export const VALID_EMOTIONS = [
 ];
 
 export const VALID_ACTIONS = [
+  // 01-09 Brows & eyes
   "brow.flash",
   "brow.arch",
   "brow.knit",
   "brow.concern",
   "brow.puzzle",
   "eyes.open",
+  "eyes.inspect",
   "eyes.soft",
   "eyes.wry",
+  // 10-18 Smile & lips
   "smile.genuine",
   "smile.polite",
   "smile.corner",
+  "mouth.suppress",
+  "mouth.resolve",
   "mouth.ponder",
+  "mouth.tuck",
   "mouth.doubt",
+  "mouth.regret",
+  // 19-27 Breath, nose & eyelids
+  "mouth.inhale",
+  "mouth.exhale",
+  "mouth.tense",
+  "mouth.shift",
+  "nose.wrinkle",
   "nose.sceptical",
   "jaw.drop",
   "blink",
   "wink",
+  // 28-35 Gaze (exact card #9 IDs)
+  "gaze.micro",
   "gaze.aside",
+  "gaze.notes",
   "gaze.recall",
   "gaze.lower",
   "gaze.up",
+  "gaze.check",
   "gaze.return",
-  "nod",
+  // 36-53 Head, torso & shoulders
+  "head.nod",
+  "head.confirm",
+  "head.no",
   "head.tilt",
+  "head.turn",
+  "head.lift",
+  "head.recoil",
+  "head.bow",
+  "head.punctuate",
+  "head.weigh",
+  "torso.engage",
+  "torso.settle",
+  "torso.shift",
+  "torso.address",
+  "shoulder.shrug",
+  "shoulder.one",
+  "shoulder.breathe",
+  "shoulder.guard",
+  // Legacy aliases accepted by runtime
+  "nod",
   "gesture.emphasis",
 ];
 
@@ -107,10 +143,17 @@ export function normalizeEmotion(raw) {
   return null;
 }
 
+const ACTION_NAME_ALIASES = {
+  "gaze.lock": "gaze.micro",
+  "gaze.away": "gaze.notes",
+  "head.shake": "head.no",
+};
+
 export function normalizeAction(raw) {
   if (!raw) return null;
   const key = String(raw).trim().toLowerCase();
-  if (VALID_ACTION_SET.has(key)) return key;
+  const mapped = ACTION_NAME_ALIASES[key] || key;
+  if (VALID_ACTION_SET.has(mapped)) return mapped;
   return null;
 }
 
@@ -175,17 +218,53 @@ export function inferRussianEmotion(text, fallback = "warm") {
  * Fallback action cue inference from Russian text & emotion.
  */
 export function inferRussianAction(text, emotion) {
-  const t = (text || "").toLowerCase();
-  if (/(серьёзно|неужели|ого|вау|правда?)/i.test(t) || emotion === "surprise") return "brow.flash";
-  if (/(сомнева|вряд ли|спорно|ну не знаю|разве|серьёзно)/i.test(t) || emotion === "skeptical" || emotion === "doubt") return "brow.arch";
-  if (/(подума|вспомн|хм|прикин|погоди)/i.test(t) || emotion === "thinking") return "gaze.recall";
-  if (/(шутк|хаха|хех|подкол|ну конечно)/i.test(t) || emotion === "playful") return "eyes.wry";
-  if (/(жаль|понимаю|тяжело|непросто|сочувствую)/i.test(t) || emotion === "empathy" || emotion === "apologetic") return "brow.concern";
-  if (/(оба варианта|именно|точно|главное|давай так|попробовать)/i.test(t) || emotion === "confident") return "gesture.emphasis";
-  if (/(привет|рада|спасибо)/i.test(t) || emotion === "smile" || emotion === "joy") return "smile.genuine";
-  if (t.includes("?") || emotion === "interest") return "head.tilt";
-  if (emotion === "focus" || emotion === "frown") return "brow.knit";
-  return null;
+  const s = String(text || "").toLowerCase();
+  if (!s) return null;
+
+  if (/\b(не знаю|кто знает|может быть|возможно|смотря|хз|трудно сказать)\b/.test(s)) {
+    return /возможно|смотря/.test(s) ? "shoulder.one" : "shoulder.shrug";
+  }
+  if (/\b(нет|неа|вряд ли|не согласна|не думаю|не стоит|точно нет)\b/.test(s)) {
+    return "head.no";
+  }
+  if (/\b(да|точно|верно|согласна|договорились|конечно|именно|ага)\b/.test(s)) {
+    return /договорились|именно/.test(s) ? "head.confirm" : "head.nod";
+  }
+  if (/\b(помнишь|вспомнил|раньше|когда-то|пример|история)\b/.test(s)) {
+    return "gaze.recall";
+  }
+  if (/\b(заметк|список|цифр|факт|по пунктам|по шагам|статистик)\b/.test(s)) {
+    return "gaze.notes";
+  }
+  if (/\b(подмиг|секрет|между нами|шучу|ха-?ха|прикол)\b/.test(s)) {
+    return Math.random() < 0.45 ? "wink" : "smile.corner";
+  }
+  if (/\b(ого|вау|ничего себе|серьёзно|невероятно|вот это да)\b/.test(s)) {
+    return "eyes.open";
+  }
+  if (/\b(жаль|сочувствую|понимаю|тяжело|прости|извини|держись)\b/.test(s)) {
+    return "brow.concern";
+  }
+  if (/\b(странно|непонятно|подожди|уточни|как так)\b/.test(s)) {
+    return "brow.puzzle";
+  }
+  if (/\b(главное|важно|смотри|слушай|коротко|суть|итог)\b/.test(s)) {
+    return "head.punctuate";
+  }
+  if (/\?/.test(s)) {
+    if (emotion === "playful" || emotion === "skeptical") return "brow.arch";
+    return "head.tilt";
+  }
+  if (emotion === "playful") return "eyes.wry";
+  if (emotion === "skeptical") return "nose.sceptical";
+  if (emotion === "thinking" || emotion === "focus" || emotion === "frown") return "brow.knit";
+  if (emotion === "doubt") return "brow.puzzle";
+  if (emotion === "surprise") return "brow.flash";
+  if (emotion === "joy" || emotion === "excited" || emotion === "smile") return "smile.genuine";
+  if (emotion === "empathy" || emotion === "apologetic") return "brow.concern";
+  if (emotion === "warm") return "eyes.soft";
+  if (emotion === "confident") return "head.punctuate";
+  return "brow.flash";
 }
 
 const COMPLETE_TAG_REGEX = /\[(?:emotion|action)(?:\s*:[^\]]*)?\]/gi;
