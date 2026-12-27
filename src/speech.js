@@ -230,9 +230,16 @@ export class SpeechManager {
     dv.setUint16(34, 16, true);
     ws(36, "data");
     dv.setUint32(40, len * 2, true);
+    const fadeSamples = Math.min(Math.round(sr * 0.008), Math.floor(len / 4));
     let off = 44;
     for (let i = startSample; i < endSample; i++) {
-      const v = Math.max(-1, Math.min(1, ch[i]));
+      const rel = i - startSample;
+      let gain = 1.0;
+      if (fadeSamples > 0) {
+        if (rel < fadeSamples) gain = rel / fadeSamples;
+        else if (rel > len - fadeSamples) gain = (len - rel) / fadeSamples;
+      }
+      const v = Math.max(-1, Math.min(1, ch[i] * gain));
       dv.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7fff, true);
       off += 2;
     }
@@ -260,14 +267,14 @@ export class SpeechManager {
       const ch = decoded.getChannelData(0);
       const sr = decoded.sampleRate || 24000;
       const total = ch.length;
-      const thresh = 0.018;
+      const thresh = 0.0055;
       let first = 0;
       while (first < total && Math.abs(ch[first]) < thresh) first++;
       let last = total - 1;
       while (last > first && Math.abs(ch[last]) < thresh) last--;
 
-      const leadPad = Math.round(sr * 0.025);
-      const trailPad = Math.round(sr * 0.045);
+      const leadPad = Math.round(sr * 0.040);
+      const trailPad = Math.round(sr * 0.115);
       const trimStart = Math.max(0, first - leadPad);
       const trimEnd = Math.min(total, last + trailPad);
       const trimmedLen = trimEnd - trimStart;

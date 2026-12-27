@@ -30,22 +30,22 @@ const LAT_TO_VISEME = {
   r: "R", k: "KGH", g: "KGH", h: "KGH", q: "KGH", j: "SHZH",
 };
 
-// Coarticulated targets in our 5x5 parametric grid:
-// open: 0 (closed) .. 4 (moderate stressed vowel), shape: 0 (round U) .. 1 (soft O) .. 2 (neutral A) .. 3 (TDNL) .. 4 (spread E/IY)
+// Coarticulated targets in our dense 8x5 parametric grid (open: 0..7, shape: 0..4):
+// Distinct conversational vowel heights & shapes: rounded U/O vs neutral A vs spread E/IY
 export const VISEME_TARGETS = {
   rest: { open: 0.0, shape: 2.0, pbm: 0, fv: 0 },
   PBM:  { open: 0.0, shape: 2.0, pbm: 1, fv: 0 },
-  FV:   { open: 0.25, shape: 2.4, pbm: 0, fv: 1 },
-  A:    { open: 4.0, shape: 2.0, pbm: 0, fv: 0 },
-  O:    { open: 3.6, shape: 0.30, pbm: 0, fv: 0 },
-  U:    { open: 2.8, shape: 0.0, pbm: 0, fv: 0 },
-  E:    { open: 3.25, shape: 3.85, pbm: 0, fv: 0 },
-  IY:   { open: 2.45, shape: 4.0, pbm: 0, fv: 0 },
-  SHZH: { open: 1.25, shape: 0.35, pbm: 0, fv: 0 },
-  SZC:  { open: 0.90, shape: 3.4, pbm: 0, fv: 0 },
-  TDNL: { open: 1.20, shape: 2.7, pbm: 0, fv: 0 },
-  R:    { open: 1.45, shape: 1.8, pbm: 0, fv: 0 },
-  KGH:  { open: 1.55, shape: 2.0, pbm: 0, fv: 0 },
+  FV:   { open: 0.65, shape: 2.4, pbm: 0, fv: 1 },
+  A:    { open: 6.4, shape: 2.0, pbm: 0, fv: 0 },
+  O:    { open: 5.1, shape: 0.65, pbm: 0, fv: 0 },
+  U:    { open: 3.5, shape: 0.0, pbm: 0, fv: 0 },
+  E:    { open: 4.9, shape: 3.75, pbm: 0, fv: 0 },
+  IY:   { open: 3.3, shape: 4.0, pbm: 0, fv: 0 },
+  SHZH: { open: 2.0, shape: 0.25, pbm: 0, fv: 0 },
+  SZC:  { open: 1.45, shape: 3.45, pbm: 0, fv: 0 },
+  TDNL: { open: 2.15, shape: 2.6, pbm: 0, fv: 0 },
+  R:    { open: 2.5, shape: 1.8, pbm: 0, fv: 0 },
+  KGH:  { open: 2.7, shape: 2.0, pbm: 0, fv: 0 },
 };
 
 const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
@@ -145,6 +145,7 @@ export class VisemePlayer {
     this._externalEndControlled = false;
     this._startWithAudioCount = 0;
     this._audioTicks = 0;
+    this._smoothAudioLevel = 0;
   }
 
   get isPlaying() {
@@ -325,27 +326,42 @@ export class VisemePlayer {
       return;
     }
 
-    // Expressive syllable-rhythmic loudness curve using the full 0..4 grid range!
-    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, audioLevel), 0.55)) : 0.78;
+    // Smooth audio RMS slightly to prevent micro-jitter flapping while keeping crisp syllable peaks
+    if (hasAudio) {
+      this._smoothAudioLevel += (audioLevel - this._smoothAudioLevel) * 0.38;
+    } else {
+      this._smoothAudioLevel = 0.65;
+    }
+    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, this._smoothAudioLevel), 0.62)) : 0.75;
     this.avatar?.setSpeechEnergy?.(energy);
 
-    // Crisp coarticulation: hold each phoneme's true peak for 75% of its slot so vowels & closures read clearly!
+    // Anticipatory vowel coarticulation: consonants inherit 55% of the upcoming vowel's rounding/spread
+    // so rounded O/U and spread E/IY hold long enough to read clearly in motion!
     const tCur = VISEME_TARGETS[cur.viseme] || VISEME_TARGETS.rest;
     const tNext = next ? (VISEME_TARGETS[next.viseme] || VISEME_TARGETS.rest) : VISEME_TARGETS.rest;
-    const coartBlend = localU > 0.75 ? (localU - 0.75) / 0.25 : 0;
-    const sBlend = coartBlend * coartBlend * (3 - 2 * coartBlend);
-
-    const targetShape = tCur.shape + (tNext.shape - tCur.shape) * (sBlend * 0.42);
-
-    // Openness driven by both phoneme target AND live syllable audio RMS envelope
-    const audioOpenBoost = hasAudio ? (0.34 + 0.96 * energy) : 0.94;
-    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.28)) * audioOpenBoost;
-
-    // Audible audio during a brief punctuation/space slot -> crisp syllable opening
-    if (cur.viseme === "rest" && hasAudio && audioLevel > 0.12) {
-      targetOpen = Math.max(targetOpen, 0.9 + energy * 1.4);
+    let curShape = tCur.shape;
+    if (!VOWELS.has(cur.viseme) && cur.viseme !== "rest" && cur.viseme !== "PBM") {
+      for (let k = idx + 1; k <= Math.min(events.length - 1, idx + 2); k++) {
+        if (VOWELS.has(events[k].viseme)) {
+          const vTarget = VISEME_TARGETS[events[k].viseme];
+          curShape = curShape + (vTarget.shape - curShape) * 0.55;
+          break;
+        }
+      }
     }
-    targetOpen = Math.max(0, Math.min(4.0, targetOpen));
+
+    const coartBlend = localU > 0.72 ? (localU - 0.72) / 0.28 : 0;
+    const sBlend = coartBlend * coartBlend * (3 - 2 * coartBlend);
+    const targetShape = curShape + (tNext.shape - curShape) * (sBlend * 0.35);
+
+    // Openness driven by both phoneme target AND smoothed live syllable RMS (0..7 dense grid)
+    const audioOpenBoost = hasAudio ? (0.38 + 0.78 * energy) : 0.88;
+    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.25)) * audioOpenBoost;
+
+    if (cur.viseme === "rest" && hasAudio && this._smoothAudioLevel > 0.14) {
+      targetOpen = Math.max(targetOpen, 1.2 + energy * 1.8);
+    }
+    targetOpen = Math.max(0, Math.min(7.0, targetOpen));
 
     const pbm = cur.viseme === "PBM" ? (localU < 0.85 ? 1.0 : 1.0 - (localU - 0.85) / 0.15) : 0;
     const fv = cur.viseme === "FV" ? (localU < 0.82 ? 1.0 : 1.0 - (localU - 0.82) / 0.18) : 0;
@@ -363,7 +379,7 @@ export class VisemePlayer {
     const weights = {};
     if (pbm > 0.35) weights.PBM = pbm;
     else if (fv > 0.35) weights.FV = fv;
-    else if (cur.viseme !== "rest") weights[cur.viseme] = Math.min(1, targetOpen / 3.2);
+    else if (cur.viseme !== "rest") weights[cur.viseme] = Math.min(1, targetOpen / 5.5);
     else weights.rest = 1.0;
     this._lastWeights = weights;
     this.avatar?.setVisemeWeights?.(weights);

@@ -237,9 +237,8 @@ export class BehaviorDirector {
       this._nextAutoMotionIn -= dt;
       if (this._nextAutoMotionIn <= 0) {
         if (this.dialogueState === "speaking" && isSpeaking) {
-          this._nextAutoMotionIn = this._rand(3.6, 6.2);
-          const pick = Math.random() < 0.65 ? "head.nod" : "head.tilt";
-          return { id: pick, options: { source: "auto", strength: 0.36 } };
+          this._nextAutoMotionIn = this._rand(4.8, 7.8);
+          return { id: "head.nod", options: { source: "auto", strength: 0.28 } };
         }
         if (this.dialogueState === "thinking") {
           this._nextAutoMotionIn = this._rand(3.0, 5.0);

@@ -13,9 +13,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261227l";
+} from "./behavior_director.js?v=20261227m";
 
-const ASSET_VERSION = "20261227l";
+const ASSET_VERSION = "20261227m";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -236,7 +236,8 @@ uniform vec4 u_uOv2;          // ovWeight, speechBrowWeight, blinkPos (0..1), bl
 uniform vec4 u_lBoxUv;        // x0, y0, w, h in 768x1344 UV
 uniform vec2 u_lBoxPx;        // 320, 272
 uniform vec2 u_lGrid;         // cols=6, rows=6
-uniform vec4 u_lSpeech;       // openF (0..4), shapeF (0..4), pbmW (0..1), fvW (0..1)
+uniform vec4 u_lSpeech;       // openF (0..openMax), shapeF (0..4), pbmW (0..1), fvW (0..1)
+uniform vec4 u_lSpeechMeta;   // openMax (7.0), shapeSteps (5.0), pbmIdx (40.0), fvIdx (41.0)
 uniform vec4 u_lExpr;         // idxA, idxB, tAB, speechBlend (0=expr, 1=speech grid)
 
 varying vec2 v_uv;
@@ -278,22 +279,25 @@ vec3 flowMorphPairSharp(
   return mix(cA, cB, tb);
 }
 
-// 2D bilinear optical-flow morph across the 5x5 parametric speech mouth grid (openF x shapeF)
-// Uses symmetric flow alignment + sharpened cubic blend weights so lips & teeth stay crisp!
+// 2D bilinear optical-flow morph across the dense 8x5 parametric speech mouth grid (openF x shapeF)
+// Tight single-tile dominance + gentle flow alignment keeps teeth & mouth interior razor crisp!
 vec3 evalSpeechBase(vec2 loc, float openF, float shapeF, out vec2 fOut) {
-  float o = clamp(openF, 0.0, 4.0);
-  float s = clamp(shapeF, 0.0, 4.0);
+  float oMax = u_lSpeechMeta.x;
+  float sSteps = u_lSpeechMeta.y;
+  float sMax = sSteps - 1.0;
+  float o = clamp(openF, 0.0, oMax);
+  float s = clamp(shapeF, 0.0, sMax);
   float o0 = floor(o);
-  float o1 = min(4.0, o0 + 1.0);
+  float o1 = min(oMax, o0 + 1.0);
   float fo = o - o0;
   float s0 = floor(s);
-  float s1 = min(4.0, s0 + 1.0);
+  float s1 = min(sMax, s0 + 1.0);
   float fs = s - s0;
 
-  float i00 = o0 * 5.0 + s0;
-  float i01 = o0 * 5.0 + s1;
-  float i10 = o1 * 5.0 + s0;
-  float i11 = o1 * 5.0 + s1;
+  float i00 = o0 * sSteps + s0;
+  float i01 = o0 * sSteps + s1;
+  float i10 = o1 * sSteps + s0;
+  float i11 = o1 * sSteps + s1;
 
   vec2 f00 = decodeFlow(u_lowerFlow, u_lGrid, i00, loc, u_lBoxPx);
   vec2 f01 = decodeFlow(u_lowerFlow, u_lGrid, i01, loc, u_lBoxPx);
@@ -302,18 +306,21 @@ vec3 evalSpeechBase(vec2 loc, float openF, float shapeF, out vec2 fOut) {
   vec2 fT = mix(mix(f00, f01, fs), mix(f10, f11, fs), fo);
   fOut = fT;
 
+  // Dampen flow warp slightly (0.68) so closely-spaced tiles stay crisp with zero rubbery stretch
+  float fwScale = 0.68;
   vec2 pad = 1.0 / u_lBoxPx;
-  vec3 c00 = texture2D(u_lowerTex, tileUv(u_lGrid, i00, loc + (f00 - fT), pad)).rgb;
-  vec3 c01 = texture2D(u_lowerTex, tileUv(u_lGrid, i01, loc + (f01 - fT), pad)).rgb;
-  vec3 c10 = texture2D(u_lowerTex, tileUv(u_lGrid, i10, loc + (f10 - fT), pad)).rgb;
-  vec3 c11 = texture2D(u_lowerTex, tileUv(u_lGrid, i11, loc + (f11 - fT), pad)).rgb;
+  vec3 c00 = texture2D(u_lowerTex, tileUv(u_lGrid, i00, loc + (f00 - fT) * fwScale, pad)).rgb;
+  vec3 c01 = texture2D(u_lowerTex, tileUv(u_lGrid, i01, loc + (f01 - fT) * fwScale, pad)).rgb;
+  vec3 c10 = texture2D(u_lowerTex, tileUv(u_lGrid, i10, loc + (f10 - fT) * fwScale, pad)).rgb;
+  vec3 c11 = texture2D(u_lowerTex, tileUv(u_lGrid, i11, loc + (f11 - fT) * fwScale, pad)).rgb;
 
-  float fsB = smoothstep(0.14, 0.86, fs);
-  float foB = smoothstep(0.14, 0.86, fo);
+  // Sharper cubic dominance: spends most frames showing 1 real crisp tile, blends smoothly only across mid-transition!
+  float fsB = smoothstep(0.26, 0.74, fs);
+  float foB = smoothstep(0.26, 0.74, fo);
   return mix(mix(c00, c01, fsB), mix(c10, c11, fsB), foB);
 }
 
-// Speech grid + SYMMETRIC two-sided flow morph into PBM (25) or FV (26)
+// Speech grid + SYMMETRIC two-sided flow morph into PBM or FV
 vec3 evalSpeechFull(vec2 loc, float openF, float shapeF, float pbmW, float fvW, out vec2 fOut) {
   vec2 pad = 1.0 / u_lBoxPx;
   vec2 fBase;
@@ -321,20 +328,22 @@ vec3 evalSpeechFull(vec2 loc, float openF, float shapeF, float pbmW, float fvW, 
   fOut = fBase;
 
   if (pbmW > 0.005) {
-    vec2 fP = decodeFlow(u_lowerFlow, u_lGrid, 25.0, loc, u_lBoxPx);
-    vec2 d = fP - fBase;
+    float pIdx = u_lSpeechMeta.z;
+    vec2 fP = decodeFlow(u_lowerFlow, u_lGrid, pIdx, loc, u_lBoxPx);
+    vec2 d = (fP - fBase) * 0.70;
     vec2 fTmp;
     vec3 cS = evalSpeechBase(loc - d * pbmW, openF, shapeF, fTmp);
-    vec3 cP = texture2D(u_lowerTex, tileUv(u_lGrid, 25.0, loc + d * (1.0 - pbmW), pad)).rgb;
-    col = mix(cS, cP, smoothstep(0.16, 0.84, pbmW));
+    vec3 cP = texture2D(u_lowerTex, tileUv(u_lGrid, pIdx, loc + d * (1.0 - pbmW), pad)).rgb;
+    col = mix(cS, cP, smoothstep(0.22, 0.78, pbmW));
     fOut = mix(fBase, fP, pbmW);
   } else if (fvW > 0.005) {
-    vec2 fF = decodeFlow(u_lowerFlow, u_lGrid, 26.0, loc, u_lBoxPx);
-    vec2 d = fF - fBase;
+    float fIdx = u_lSpeechMeta.w;
+    vec2 fF = decodeFlow(u_lowerFlow, u_lGrid, fIdx, loc, u_lBoxPx);
+    vec2 d = (fF - fBase) * 0.70;
     vec2 fTmp;
     vec3 cS = evalSpeechBase(loc - d * fvW, openF, shapeF, fTmp);
-    vec3 cF = texture2D(u_lowerTex, tileUv(u_lGrid, 26.0, loc + d * (1.0 - fvW), pad)).rgb;
-    col = mix(cS, cF, smoothstep(0.16, 0.84, fvW));
+    vec3 cF = texture2D(u_lowerTex, tileUv(u_lGrid, fIdx, loc + d * (1.0 - fvW), pad)).rgb;
+    col = mix(cS, cF, smoothstep(0.22, 0.78, fvW));
     fOut = mix(fBase, fF, fvW);
   }
   return col;
@@ -604,6 +613,7 @@ export class AvatarController {
     this._speechBlend = 0; // smooth 0..1 glide between expression mouth & 2D speech grid
     this._speechEnergy = 0;
     this._speechEnergySmooth = 0;
+    this._speechEnergySlow = 0;
     this._speechBrowSmooth = 0;
 
     // Legacy viseme weights for telemetry / E2E test compatibility
@@ -727,6 +737,7 @@ export class AvatarController {
       lBoxPx: gl.getUniformLocation(prog, "u_lBoxPx"),
       lGrid: gl.getUniformLocation(prog, "u_lGrid"),
       lSpeech: gl.getUniformLocation(prog, "u_lSpeech"),
+      lSpeechMeta: gl.getUniformLocation(prog, "u_lSpeechMeta"),
       lExpr: gl.getUniformLocation(prog, "u_lExpr"),
     };
     this._glReady = true;
@@ -1005,7 +1016,8 @@ export class AvatarController {
   }
 
   setMouthTarget({ open = 0, shape = 2.0, pbm = 0, fv = 0, active = false } = {}) {
-    this._mouthTarget.open = clamp(Number(open) || 0, 0, 4);
+    const oMax = (this.manifest?.speechGrid?.openSteps || 8) - 1;
+    this._mouthTarget.open = clamp(Number(open) || 0, 0, oMax);
     this._mouthTarget.shape = clamp(Number(shape) ?? 2.0, 0, 4);
     this._mouthTarget.pbm = clamp(Number(pbm) || 0, 0, 1);
     this._mouthTarget.fv = clamp(Number(fv) || 0, 0, 1);
@@ -1042,7 +1054,8 @@ export class AvatarController {
     this._listeningResetTimer = 0;
     this._curEmotion = mapped.base;
     this._targetEmotion = mapped.base;
-    const spd = transitionSpeed != null ? clamp(Number(transitionSpeed) * 0.45, 2.2, 6.0) : 3.6;
+    // Smooth ~0.45-0.55s emotion transitions (never jarring instant switches)
+    const spd = transitionSpeed != null ? clamp(Number(transitionSpeed) * 0.30, 1.6, 3.2) : 1.95;
     if (intensity < 0.25) {
       this._setUpperTarget("neutral", spd);
       this._setLowerTarget("m_0_2", spd);
@@ -1229,7 +1242,8 @@ export class AvatarController {
 
   getDebugState() {
     const v = this._curVisemes;
-    const jawOpen = clamp(this._mouthCur.open / 4.0, 0, 1);
+    const oMax = (this.manifest?.speechGrid?.openSteps || 8) - 1;
+    const jawOpen = clamp(this._mouthCur.open / Math.max(1, oMax), 0, 1);
     const pbmPress = clamp(Math.max(this._mouthCur.pbm, (v.PBM || 0) * 0.92), 0, 1);
     const totalTiles =
       (this._ready ? 3 : 0) +
@@ -1306,21 +1320,24 @@ export class AvatarController {
     if (this._curEmotion === "empathy") { emoShapeBias = -0.55; emoOpenScale = 0.90; }
     else if (this._curEmotion === "irony") { emoShapeBias = 0.30; emoOpenScale = 0.95; }
     else if (this._curEmotion === "happy") { emoShapeBias = 0.30; }
-    const targetOpenAdj = clamp(this._mouthTarget.open * emoOpenScale, 0, 4.0);
+    const oMax = (this.manifest?.speechGrid?.openSteps || 8) - 1;
+    const targetOpenAdj = clamp(this._mouthTarget.open * emoOpenScale, 0, oMax);
     const targetShapeAdj = clamp(this._mouthTarget.shape + emoShapeBias, 0, 4.0);
 
-    const openRate = targetOpenAdj > this._mouthCur.open ? 40.0 : 28.0;
-    const shapeRate = 32.0;
-    const consRate = 48.0;
+    // Natural muscle tracking: crisp syllable peaks without jittery flapping, and eased closing at sentence end!
+    const isClosingToRest = !this._mouthTarget.active && targetOpenAdj < 0.05;
+    const openRate = isClosingToRest ? 8.5 : (targetOpenAdj > this._mouthCur.open ? 22.0 : 15.0);
+    const shapeRate = isClosingToRest ? 8.0 : 14.0;
+    const consRate = 28.0;
     this._mouthCur.open += (targetOpenAdj - this._mouthCur.open) * (1 - Math.exp(-openRate * dt));
     this._mouthCur.shape += (targetShapeAdj - this._mouthCur.shape) * (1 - Math.exp(-shapeRate * dt));
     this._mouthCur.pbm += (this._mouthTarget.pbm - this._mouthCur.pbm) * (1 - Math.exp(-consRate * dt));
     this._mouthCur.fv += (this._mouthTarget.fv - this._mouthCur.fv) * (1 - Math.exp(-consRate * dt));
 
     // Smoothly glide between out-of-speech expression mouth (0) and 2D speech grid (1)
-    const speechActive = this._mouthTarget.active || this._mouthCur.open > 0.08 || this._mouthCur.pbm > 0.1 || this._mouthCur.fv > 0.1;
+    const speechActive = this._mouthTarget.active || this._mouthCur.open > 0.12 || this._mouthCur.pbm > 0.1 || this._mouthCur.fv > 0.1;
     const sbTarget = speechActive ? 1.0 : 0.0;
-    const sbRate = speechActive ? 24.0 : 10.5;
+    const sbRate = speechActive ? 18.0 : 4.6;
     this._speechBlend += (sbTarget - this._speechBlend) * (1 - Math.exp(-sbRate * dt));
 
     // Legacy viseme weights smoothing
@@ -1331,7 +1348,8 @@ export class AvatarController {
 
     // 4. Speech-coupled upper-face brow/eye life (subtle brow lift on stressed syllables!)
     const isSpeaking = this._dialogueState === "speaking" || speechActive;
-    this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-9.0 * dt));
+    this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-9.5 * dt));
+    this._speechEnergySlow += (this._speechEnergy - this._speechEnergySlow) * (1 - Math.exp(-2.8 * dt));
     const browTarget =
       isSpeaking && !this._upperAction &&
       this._curEmotion !== "thinking" && this._curEmotion !== "empathy" &&
@@ -1368,10 +1386,12 @@ export class AvatarController {
       if (u >= 1) this._motionAction = null;
     }
 
-    const breathPitch = Math.sin(this._clock * 1.5) * 0.008;
-    const phrasePitch = isSpeaking ? -this._speechEnergySmooth * 0.042 * (0.4 + 0.6 * Math.sin(this._clock * 3.4)) : 0;
-    const phraseRoll = isSpeaking ? this._speechEnergySmooth * 0.022 * Math.sin(this._clock * 1.8) : 0;
-    const thinkTilt = this._dialogueState === "thinking" ? 0.032 : 0;
+    const breathPitch = Math.sin(this._clock * 1.45) * 0.006;
+    // Speech-coupled nods tied directly to syllable emphasis peaks (zero disconnected head wandering!)
+    const emphasis = isSpeaking ? clamp((this._speechEnergySmooth - this._speechEnergySlow) * 2.8, 0, 1) : 0;
+    const phrasePitch = isSpeaking ? -(emphasis * 0.036 + this._speechEnergySmooth * 0.012) : 0;
+    const phraseRoll = isSpeaking ? this._speechEnergySmooth * 0.006 * Math.sin(this._clock * 1.1) : 0;
+    const thinkTilt = this._dialogueState === "thinking" ? 0.022 : 0;
 
     // Critically-damped spring physics
     const omegaH = 8.2;
@@ -1435,7 +1455,10 @@ export class AvatarController {
         ovIdx = uMap.wink ?? 13;
         ovWeight = smoothstep01(env);
       } else {
-        if (this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
+        // Keep centered eye contact during empathy, irony & thinking; allow brief glances otherwise
+        const holdEyeContact =
+          this._curEmotion === "empathy" || this._curEmotion === "irony" || this._curEmotion === "thinking";
+        if (!holdEyeContact && this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
           ovIdx = uMap[this.director.gazeKey] ?? 0;
           ovWeight = smoothstep01(this.director.gazeWeight);
         }
@@ -1492,7 +1515,12 @@ export class AvatarController {
       gl.uniform4f(this._uLoc.lBoxUv, lb.x / W, lb.y / H, lb.w / W, lb.h / H);
       gl.uniform2f(this._uLoc.lBoxPx, lb.w, lb.h);
       gl.uniform2f(this._uLoc.lGrid, m.lowerAtlas.cols, m.lowerAtlas.rows);
+      const oMaxU = (m.speechGrid?.openSteps || 8) - 1;
+      const sStepsU = m.speechGrid?.shapeSteps || 5;
+      const pbmIdxU = m.pbmIdx ?? m.lowerMap?.pbm ?? 40;
+      const fvIdxU = m.fvIdx ?? m.lowerMap?.fv ?? 41;
       gl.uniform4f(this._uLoc.lSpeech, this._mouthCur.open, this._mouthCur.shape, this._mouthCur.pbm, this._mouthCur.fv);
+      gl.uniform4f(this._uLoc.lSpeechMeta, oMaxU, sStepsU, pbmIdxU, fvIdxU);
       gl.uniform4f(this._uLoc.lExpr, lA, lB, lT, this._speechBlend);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1537,12 +1565,14 @@ export class AvatarController {
         const lcols = m.lowerAtlas.cols;
         let lIdx = m.lowerMap[this._lTo] ?? 2;
         if (this._speechBlend > 0.35) {
-          if (this._mouthCur.pbm > 0.45) lIdx = 25;
-          else if (this._mouthCur.fv > 0.45) lIdx = 26;
+          const oMax2d = (m.speechGrid?.openSteps || 8) - 1;
+          const sSteps2d = m.speechGrid?.shapeSteps || 5;
+          if (this._mouthCur.pbm > 0.45) lIdx = m.pbmIdx ?? m.lowerMap?.pbm ?? 40;
+          else if (this._mouthCur.fv > 0.45) lIdx = m.fvIdx ?? m.lowerMap?.fv ?? 41;
           else {
-            const o = Math.round(clamp(this._mouthCur.open, 0, 4));
-            const s = Math.round(clamp(this._mouthCur.shape, 0, 4));
-            lIdx = o * 5 + s;
+            const o = Math.round(clamp(this._mouthCur.open, 0, oMax2d));
+            const s = Math.round(clamp(this._mouthCur.shape, 0, sSteps2d - 1));
+            lIdx = o * sSteps2d + s;
           }
         }
         const sr = Math.floor(lIdx / lcols), sc = lIdx % lcols;

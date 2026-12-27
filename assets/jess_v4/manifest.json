@@ -1,8 +1,8 @@
 {
-  "version": "4.0.0",
+  "version": "4.3.0",
   "width": 768,
   "height": 1024,
-  "maxFlowPx": 24.0,
+  "maxFlowPx": 14.0,
   "neutral": "neutral.webp",
   "depth": "depth.webp",
   "torsoExt": "torso_ext.webp",
@@ -31,12 +31,12 @@
   "lowerAtlas": {
     "file": "lower_atlas.webp",
     "flowFile": "lower_flow.png",
-    "cols": 6,
-    "rows": 6,
-    "w": 1920,
-    "h": 1632,
-    "flowW": 384,
-    "flowH": 324
+    "cols": 8,
+    "rows": 7,
+    "w": 2560,
+    "h": 1904,
+    "flowW": 512,
+    "flowH": 378
   },
   "upperMap": {
     "neutral": 0,
@@ -88,19 +88,36 @@
     "m_4_2": 22,
     "m_4_3": 23,
     "m_4_4": 24,
-    "pbm": 25,
-    "fv": 26,
-    "smile_polite": 27,
-    "smile_genuine": 28,
-    "smile_corner": 29,
-    "mouth_ponder": 30,
-    "mouth_concern": 31,
-    "mouth_press": 32,
-    "mouth_doubt": 33,
-    "mouth_surprise": 34
+    "m_5_0": 25,
+    "m_5_1": 26,
+    "m_5_2": 27,
+    "m_5_3": 28,
+    "m_5_4": 29,
+    "m_6_0": 30,
+    "m_6_1": 31,
+    "m_6_2": 32,
+    "m_6_3": 33,
+    "m_6_4": 34,
+    "m_7_0": 35,
+    "m_7_1": 36,
+    "m_7_2": 37,
+    "m_7_3": 38,
+    "m_7_4": 39,
+    "pbm": 40,
+    "fv": 41,
+    "smile_polite": 42,
+    "smile_genuine": 43,
+    "smile_corner": 44,
+    "mouth_ponder": 45,
+    "mouth_concern": 46,
+    "mouth_press": 47,
+    "mouth_doubt": 48,
+    "mouth_surprise": 49
   },
   "speechGrid": {
-    "openSteps": 5,
+    "openSteps": 8,
     "shapeSteps": 5
-  }
+  },
+  "pbmIdx": 40,
+  "fvIdx": 41
 }
