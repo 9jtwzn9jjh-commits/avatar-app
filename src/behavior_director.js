@@ -1,9 +1,9 @@
 /**
- * JESS Autonomous Behavior Director (Card #9 Rules, v2.3)
+ * JESS Autonomous Behavior Director (Card #9 Rules, v2.4)
  * - Natural blinks (single & occasional double, suppressed during wink)
- * - Viewer-anchored eye contact with state-appropriate brief glances (ZERO idle left-right wandering)
- * - Full coverage of all 53 card actions across states, emotions, and post-sentence pauses
- * - Supports concurrent facial + motion actions with anti-repetition ring buffer
+ * - Viewer-anchored eye contact with occasional brief glances
+ * - Autonomous actions are subtle and fit the current state and emotion.
+ *   Strong or specific actions come from LLM cues or text inference.
  * - Strict card rules: out-of-speech actions (13-22, 25) are never triggered while speaking
  */
 
@@ -36,78 +36,103 @@ export const ACTION_ALIASES = {
   "gaze.away": "gaze.notes",
 };
 
-// Widened pools covering all 53 card actions sensibly by dialogue state
+// Subtle autonomous actions only. Glances are handled separately below.
 const STATE_POOLS = {
-  idle: [
-    "shoulder.breathe", "eyes.soft", "gaze.micro", "smile.polite",
-    "torso.settle", "torso.shift", "head.tilt", "gaze.return",
-    "mouth.inhale", "mouth.exhale",
-  ],
-  listening: [
-    "head.nod", "head.confirm", "head.tilt", "head.weigh",
-    "eyes.soft", "eyes.inspect", "smile.polite", "smile.corner",
-    "brow.flash", "brow.arch", "gaze.micro", "gaze.check", "gaze.return",
-    "torso.engage", "torso.shift", "torso.address", "shoulder.breathe",
-    "mouth.inhale", "mouth.resolve", "mouth.ponder",
-  ],
-  thinking: [
-    "gaze.up", "gaze.recall", "gaze.notes", "gaze.aside", "gaze.lower",
-    "mouth.ponder", "mouth.tuck", "mouth.doubt", "mouth.shift", "mouth.tense",
-    "brow.knit", "brow.puzzle", "head.tilt", "head.weigh", "head.turn",
-    "head.lift", "shoulder.shrug", "shoulder.one",
-  ],
-  speaking: [
-    "brow.flash", "brow.arch", "brow.knit", "brow.concern", "brow.puzzle",
-    "eyes.open", "eyes.inspect", "eyes.soft", "eyes.wry",
-    "smile.genuine", "smile.polite", "smile.corner",
-    "nose.wrinkle", "nose.sceptical",
-    "gaze.micro", "gaze.aside", "gaze.notes", "gaze.recall", "gaze.lower", "gaze.up", "gaze.check", "gaze.return",
-    "wink",
-    "head.nod", "head.confirm", "head.no", "head.tilt", "head.turn",
-    "head.lift", "head.recoil", "head.bow", "head.punctuate", "head.weigh",
-    "torso.engage", "torso.settle", "torso.shift", "torso.address",
-    "shoulder.shrug", "shoulder.one", "shoulder.breathe", "shoulder.guard",
-  ],
+  idle: ["shoulder.breathe", "eyes.soft", "gaze.micro", "torso.settle"],
+  listening: ["gaze.micro", "head.nod", "eyes.soft", "shoulder.breathe", "head.tilt", "smile.polite"],
+  thinking: ["gaze.up", "gaze.recall", "gaze.lower", "mouth.ponder", "brow.knit", "head.weigh"],
+  speaking: ["gaze.micro", "head.nod", "head.punctuate", "eyes.soft", "head.tilt", "brow.flash", "torso.engage"],
 };
 
-// Emotion-specific flavor pools blended with state pools so reactions feel contextually alive
+// Gentle emotion-specific flavor.
 const EMOTION_POOLS = {
-  calm: [
-    "eyes.soft", "smile.polite", "head.nod", "torso.settle", "shoulder.breathe",
-    "gaze.micro", "gaze.return", "mouth.exhale", "mouth.resolve",
-  ],
-  irony: [
-    "eyes.wry", "brow.arch", "smile.corner", "nose.sceptical", "wink",
-    "head.tilt", "head.turn", "shoulder.one", "shoulder.shrug",
-    "mouth.suppress", "mouth.doubt", "gaze.aside", "gaze.check",
-  ],
-  laughter: [
-    "smile.genuine", "smile.polite", "head.nod", "head.lift", "head.recoil",
-    "torso.engage", "shoulder.breathe", "mouth.suppress", "mouth.inhale", "eyes.soft",
-  ],
-  concentration: [
-    "brow.knit", "brow.puzzle", "eyes.inspect", "head.weigh", "head.punctuate", "head.no",
-    "torso.engage", "torso.address", "gaze.notes", "gaze.recall", "gaze.up",
-    "mouth.ponder", "mouth.tense", "mouth.shift", "mouth.resolve",
-  ],
-  empathy: [
-    "brow.concern", "eyes.soft", "head.bow", "head.nod", "head.confirm", "head.tilt",
-    "torso.engage", "torso.settle", "shoulder.guard",
-    "mouth.regret", "mouth.exhale", "gaze.lower", "gaze.return",
-  ],
-  surprise: [
-    "eyes.open", "brow.flash", "brow.arch", "head.recoil", "head.lift",
-    "jaw.drop", "mouth.inhale", "mouth.tuck", "nose.wrinkle",
-    "shoulder.shrug", "shoulder.guard",
-  ],
+  calm: ["eyes.soft", "gaze.micro", "shoulder.breathe"],
+  irony: ["eyes.wry", "smile.corner", "head.tilt"],
+  laughter: ["smile.genuine", "head.nod", "eyes.soft"],
+  concentration: ["brow.knit", "gaze.micro", "eyes.inspect"],
+  empathy: ["brow.concern", "eyes.soft", "head.nod"],
+  surprise: ["eyes.open", "brow.flash"],
 };
 
-// Post-sentence pause pool so out-of-speech mouth actions (13-22, 25) get natural chances between utterances
-const POST_SENTENCE_POOL = [
-  "mouth.exhale", "mouth.inhale", "mouth.resolve", "mouth.ponder",
-  "mouth.suppress", "mouth.tuck", "mouth.doubt", "mouth.regret",
-  "mouth.tense", "mouth.shift", "jaw.drop",
-];
+// Stronger actions that only match a particular emotion; used rarely.
+const RARE_EMOTION_ACTIONS = {
+  irony: ["wink", "nose.sceptical"],
+  laughter: ["mouth.suppress"],
+  concentration: ["mouth.ponder"],
+  empathy: ["mouth.regret", "gaze.lower"],
+  surprise: ["jaw.drop", "head.recoil"],
+};
+
+// Relaxed actions after a sentence, matched to the emotion.
+const POST_SENTENCE_POOLS = {
+  calm: ["mouth.exhale", "smile.polite"],
+  irony: ["smile.corner", "mouth.suppress"],
+  laughter: ["mouth.suppress", "mouth.exhale"],
+  concentration: ["mouth.ponder", "mouth.exhale"],
+  empathy: ["mouth.exhale", "eyes.soft"],
+  surprise: ["mouth.exhale"],
+};
+
+// Actions incompatible with a displayed emotion.
+const CONFLICTS = {
+  laughter: {
+    "brow.flash": null,
+    "eyes.open": null,
+    "eyes.inspect": null,
+    "brow.arch": "eyes.soft",
+    "brow.knit": null,
+    "brow.puzzle": null,
+    "brow.concern": null,
+    "nose.wrinkle": null,
+    "nose.sceptical": null,
+    "mouth.doubt": null,
+    "mouth.regret": null,
+    "mouth.tense": null,
+    "mouth.shift": null,
+    "jaw.drop": null,
+    "shoulder.guard": null,
+  },
+  empathy: {
+    "wink": null,
+    "eyes.wry": "eyes.soft",
+    "smile.corner": "eyes.soft",
+    "nose.wrinkle": null,
+    "nose.sceptical": null,
+    "eyes.open": null,
+    "brow.flash": null,
+    "jaw.drop": null,
+  },
+  surprise: {
+    "eyes.inspect": null,
+    "mouth.suppress": null,
+    "wink": null,
+  },
+  concentration: {
+    "wink": null,
+    "eyes.open": null,
+    "jaw.drop": null,
+  },
+  irony: {
+    "eyes.open": null,
+    "jaw.drop": null,
+  },
+};
+
+/**
+ * Resolve an action against an emotion.
+ * Returns null to suppress it, or the action id and a strength multiplier.
+ */
+export function resolveCompatibleAction(id, emotion, intensity = 1) {
+  if (!emotion || emotion === "calm" || intensity < 0.35) return { id, scale: 1 };
+  const table = CONFLICTS[emotion];
+  if (table && Object.prototype.hasOwnProperty.call(table, id)) {
+    const replacement = table[id];
+    return replacement ? { id: replacement, scale: 0.6 } : null;
+  }
+  // A mild smile still has softened eyes; keep wide-eye actions gentle there.
+  if (emotion === "laughter" && id.startsWith("brow.")) return { id, scale: 0.6 };
+  return { id, scale: 1 };
+}
 
 export class BehaviorDirector {
   constructor() {
@@ -141,6 +166,9 @@ export class BehaviorDirector {
     // Post-sentence out-of-speech opportunity detector
     this._wasSpeaking = false;
     this._postSpeechTimer = 0;
+    this._sinceCue = 10;
+    this._sinceRare = 30;
+    this._sinceBackchannel = 10;
   }
 
   _rand(lo, hi) {
@@ -155,27 +183,26 @@ export class BehaviorDirector {
 
     if (prev === "speaking" && (state === "listening" || state === "idle")) {
       this._postSpeechTimer = 0.25;
+    } else if (state === "speaking") {
+      this._postSpeechTimer = 0;
     }
 
+    // Return to the viewer whenever the conversational turn changes.
+    this.gazeKey = null;
+    this.gazeWeight = 0;
+    this._glanceTimer = 0;
     if (state === "listening") {
-      // Immediately lock warm attentive gaze back onto the user
-      this.gazeKey = null;
-      this.gazeWeight = 0;
-      this._glanceTimer = 0;
-      this._nextGlanceIn = this._rand(6.5, 11.0);
-      this._nextAutoActionIn = this._rand(2.2, 4.2);
+      this._nextGlanceIn = this._rand(10.0, 16.0);
+      this._nextAutoActionIn = this._rand(3.5, 5.5);
     } else if (state === "thinking") {
-      this._nextGlanceIn = this._rand(0.4, 1.1);
-      this._nextAutoActionIn = this._rand(0.7, 1.5);
+      this._nextGlanceIn = this._rand(0.5, 1.0);
+      this._nextAutoActionIn = this._rand(1.4, 2.2);
     } else if (state === "speaking") {
-      this._nextGlanceIn = this._rand(3.8, 7.2);
-      this._nextAutoActionIn = this._rand(1.6, 3.2);
+      this._nextGlanceIn = this._rand(8.0, 13.0);
+      this._nextAutoActionIn = this._rand(3.2, 4.8);
     } else {
-      // Idle: calm, steady viewer contact
-      this.gazeKey = null;
-      this.gazeWeight = 0;
-      this._nextGlanceIn = this._rand(8.0, 14.0);
-      this._nextAutoActionIn = this._rand(4.5, 7.5);
+      this._nextGlanceIn = this._rand(10.0, 16.0);
+      this._nextAutoActionIn = this._rand(5.0, 8.0);
     }
   }
 
@@ -209,40 +236,61 @@ export class BehaviorDirector {
 
   notifyActionPlayed(id) {
     if (!id) return;
-    this._recentActions.push(id);
+    if (this._recentActions[this._recentActions.length - 1] !== id) {
+      this._recentActions.push(id);
+    }
     if (this._recentActions.length > 6) this._recentActions.shift();
   }
 
+  notifyCue() {
+    this._sinceCue = 0;
+    this._nextAutoActionIn = Math.max(this._nextAutoActionIn, this._rand(3.0, 4.5));
+  }
+
   getReachableActions() {
-    const all = new Set(["blink"]);
-    for (const arr of Object.values(STATE_POOLS)) arr.forEach((a) => all.add(a));
-    for (const arr of Object.values(EMOTION_POOLS)) arr.forEach((a) => all.add(a));
-    POST_SENTENCE_POOL.forEach((a) => all.add(a));
+    const all = new Set(["blink", "head.nod", "head.confirm", "head.tilt"]);
+    for (const pools of [STATE_POOLS, EMOTION_POOLS, RARE_EMOTION_ACTIONS, POST_SENTENCE_POOLS]) {
+      for (const arr of Object.values(pools)) arr.forEach((a) => all.add(a));
+    }
     return [...all];
   }
 
   _pickFromPool(state, isSpeaking, emotion = "calm", { allowFacial = true, allowMotion = true, preferPostSpeech = false } = {}) {
     let raw;
+    let rare = false;
+    const quiet = state === "idle" || state === "listening";
     if (preferPostSpeech && !isSpeaking && allowFacial) {
-      const emoPool = (EMOTION_POOLS[emotion] || []).filter((id) => OUT_OF_SPEECH_ONLY.has(id));
-      raw = emoPool.length && Math.random() < 0.65 ? emoPool : POST_SENTENCE_POOL;
+      raw = POST_SENTENCE_POOLS[emotion] || POST_SENTENCE_POOLS.calm;
+    } else if (!quiet && this._sinceRare > 12 && (RARE_EMOTION_ACTIONS[emotion] || []).length && Math.random() < 0.10) {
+      raw = RARE_EMOTION_ACTIONS[emotion];
+      rare = true;
     } else {
       const statePool = STATE_POOLS[state] || STATE_POOLS.idle;
       const emoPool = EMOTION_POOLS[emotion] || [];
-      raw = emoPool.length && Math.random() < 0.45 ? emoPool : statePool;
+      const useEmotion = emotion !== "calm" && emoPool.length && Math.random() < (quiet ? 0.25 : 0.45);
+      raw = useEmotion ? emoPool : statePool;
     }
 
-    const valid = raw.filter((id) => {
+    const filter = (arr) => arr.filter((id) => {
       if (isSpeaking && OUT_OF_SPEECH_ONLY.has(id)) return false;
+      if (quiet && (OUT_OF_SPEECH_ONLY.has(id) && !preferPostSpeech)) return false;
+      if (quiet && emotion === "surprise" && !preferPostSpeech && id !== "gaze.micro") return false;
+      const resolved = resolveCompatibleAction(id, emotion, 1);
+      if (!resolved || resolved.id !== id) return false;
       const isMot = MOTION_ACTIONS.has(id);
       if (isMot && !allowMotion) return false;
       if (!isMot && !allowFacial) return false;
       return true;
     });
+
+    let valid = filter(raw);
+    if (!valid.length && rare) {
+      rare = false;
+      valid = filter(STATE_POOLS[state] || STATE_POOLS.idle);
+    }
     if (!valid.length) return null;
 
-    // Avoid repeating any of the last 4 actions when alternatives exist
-    const recentSet = new Set(this._recentActions.slice(-4));
+    const recentSet = new Set(this._recentActions.slice(-3));
     let candidates = valid.filter((id) => !recentSet.has(id));
     if (!candidates.length) {
       const lastOne = this._recentActions[this._recentActions.length - 1];
@@ -251,14 +299,18 @@ export class BehaviorDirector {
     if (!candidates.length) candidates = valid;
 
     const picked = candidates[Math.floor(Math.random() * candidates.length)];
+    if (rare) this._sinceRare = 0;
     this.notifyActionPlayed(picked);
-    return picked;
+    return { id: picked, rare };
   }
 
   update(dt, { isSpeaking = false, hasActiveAction = false, hasFacialAction = null, hasMotionAction = null, emotion = "calm" } = {}) {
     const facialBusy = hasFacialAction !== null ? hasFacialAction : hasActiveAction;
     const motionBusy = hasMotionAction !== null ? hasMotionAction : hasActiveAction;
     let suggestedAction = null;
+    this._sinceCue += dt;
+    this._sinceRare += dt;
+    this._sinceBackchannel += dt;
 
     // Track end-of-sentence speech pause so out-of-speech actions get natural chances
     if (this._wasSpeaking && !isSpeaking) {
@@ -297,7 +349,7 @@ export class BehaviorDirector {
       }
     }
 
-    // 2. Viewer-anchored gaze glances (NO idle left-right wandering!)
+    // 2. Viewer-anchored gaze: fast saccades, mostly looking at the viewer
     if (this.gazeKey) {
       this._glanceTimer += dt;
       const u = this._glanceTimer / Math.max(0.05, this._glanceDuration);
@@ -306,85 +358,100 @@ export class BehaviorDirector {
         this.gazeWeight = 0;
         this._nextGlanceIn =
           this.dialogueState === "thinking"
-            ? this._rand(2.2, 4.0)
-            : this._rand(5.0, 9.0);
+            ? this._rand(2.5, 4.5)
+            : this._rand(9.0, 16.0);
       } else {
-        const ramp = u < 0.22 ? u / 0.22 : u > 0.72 ? (1 - u) / 0.28 : 1.0;
-        this.gazeWeight = ramp * ramp * (3 - 2 * ramp);
+        this.gazeWeight = 1.0;
       }
     } else if (this.idleEnabled) {
       this._nextGlanceIn -= dt;
       if (this._nextGlanceIn <= 0) {
-        if (this.dialogueState === "thinking") {
-          const opts = ["gaze_up", "gaze_up_left", "gaze_up_right", "gaze_down"];
+        if (facialBusy) {
+          this._nextGlanceIn = this._rand(1.5, 3.0);
+        } else if (this.dialogueState === "thinking") {
+          const opts = ["gaze_up", "gaze_up_left", "gaze_up_right", "gaze_lower"];
           this.triggerGlance({
             key: opts[Math.floor(Math.random() * opts.length)],
-            duration: this._rand(0.75, 1.2),
-          });
-        } else if (this.dialogueState === "speaking") {
-          // Occasional brief natural upward/recall glance while speaking
-          const opts = ["gaze_up", "gaze_up_left", "gaze_up_right"];
-          this.triggerGlance({
-            key: opts[Math.floor(Math.random() * opts.length)],
-            duration: this._rand(0.45, 0.7),
+            duration: this._rand(0.7, 1.1),
           });
         } else {
-          // Listening & idle: stay viewer-anchored (zero idle left-right wandering)
-          this._nextGlanceIn = this._rand(7.0, 12.0);
+          // Idle, listening and speaking: occasional brief, small glance.
+          const opts = this.dialogueState === "speaking"
+            ? ["gaze_up", "gaze_lower", "gaze_micro_left", "gaze_micro_right"]
+            : ["gaze_lower", "gaze_micro_left", "gaze_micro_right"];
+          this.triggerGlance({
+            key: opts[Math.floor(Math.random() * opts.length)],
+            duration: this._rand(0.35, 0.6),
+          });
         }
       }
     }
 
-    // 3. Post-sentence pause opportunity for out-of-speech mouth actions (13-22, 25)
-    if (this._postSpeechTimer > 0 && this.idleEnabled && !isSpeaking && !facialBusy) {
+    // 3. Occasional post-sentence reaction matching the emotion
+    if (this._postSpeechTimer > 0 && this.idleEnabled && !isSpeaking) {
       this._postSpeechTimer -= dt;
-      if (this._postSpeechTimer <= 0 && Math.random() < 0.55) {
-        const picked = this._pickFromPool(this.dialogueState, false, emotion, {
-          allowFacial: true,
-          allowMotion: false,
-          preferPostSpeech: true,
-        });
-        if (picked) {
-          this._nextAutoActionIn = this._rand(2.4, 4.4);
-          return { id: picked, options: {} };
+      if (this._postSpeechTimer <= 0) {
+        this._postSpeechTimer = 0;
+        if (!facialBusy && this.dialogueState !== "thinking" && Math.random() < 0.35) {
+          const picked = this._pickFromPool(this.dialogueState, false, emotion, {
+            allowFacial: true,
+            allowMotion: false,
+            preferPostSpeech: true,
+          });
+          if (picked) {
+            this._nextAutoActionIn = this._rand(3.5, 5.5);
+            return { id: picked.id, options: { source: "auto", strength: 0.65 } };
+          }
         }
       }
     }
 
-    // 4. Backchannel listener nod when user pauses after speaking
+    // 4. Occasional listener nod when the user pauses
     if (this.dialogueState === "listening" && this._userWasSpeaking && this.userSpeechLevel < 0.08) {
       this._userPauseTimer += dt;
       if (this._userPauseTimer > 0.42 && !motionBusy) {
         this._userWasSpeaking = false;
         this._userPauseTimer = 0;
-        const r = Math.random();
-        const backchannel = r < 0.5 ? "head.nod" : r < 0.8 ? "head.confirm" : "head.tilt";
-        this.notifyActionPlayed(backchannel);
-        suggestedAction = { id: backchannel, options: {} };
-        this._nextAutoActionIn = this._rand(2.6, 4.6);
-        return suggestedAction;
+        if (this.idleEnabled && this._sinceBackchannel > 3.5 && Math.random() < 0.7) {
+          const backchannel = Math.random() < 0.75 ? "head.nod" : "head.tilt";
+          this._sinceBackchannel = 0;
+          this.notifyActionPlayed(backchannel);
+          this._nextAutoActionIn = this._rand(3.5, 5.5);
+          return { id: backchannel, options: { source: "auto", strength: 0.45 } };
+        }
       }
     }
 
-    // 5. Periodic state- & emotion-appropriate autonomous micro-actions
-    if (this.idleEnabled && (!facialBusy || !motionBusy)) {
+    // 5. Periodic state- and emotion-appropriate autonomous micro-actions
+    if (this.idleEnabled) {
       this._nextAutoActionIn -= dt;
       if (this._nextAutoActionIn <= 0) {
-        const picked = this._pickFromPool(this.dialogueState, isSpeaking, emotion, {
-          allowFacial: !facialBusy,
-          allowMotion: !motionBusy,
-        });
-        if (picked) {
-          suggestedAction = { id: picked, options: {} };
-        }
         this._nextAutoActionIn =
           this.dialogueState === "speaking"
-            ? this._rand(1.8, 3.4)
+            ? this._rand(3.6, 5.8)
             : this.dialogueState === "thinking"
-              ? this._rand(1.4, 2.6)
+              ? this._rand(2.0, 3.2)
               : this.dialogueState === "listening"
-                ? this._rand(2.6, 4.8)
-                : this._rand(4.8, 8.0);
+                ? this._rand(4.5, 7.0)
+                : this._rand(6.0, 10.0);
+        // Do not pile autonomous gestures on top of an existing one or a recent cue.
+        if (!facialBusy && !motionBusy && this._sinceCue > 2.5) {
+          const picked = this._pickFromPool(this.dialogueState, isSpeaking, emotion, {
+            allowFacial: true,
+            allowMotion: true,
+          });
+          if (picked) {
+            const quiet = this.dialogueState === "idle" || this.dialogueState === "listening";
+            const isGaze = picked.id.startsWith("gaze.");
+            suggestedAction = {
+              id: picked.id,
+              options: {
+                source: "auto",
+                strength: isGaze ? 1.0 : picked.rare ? 0.7 : quiet ? 0.5 : 0.65,
+              },
+            };
+          }
+        }
       }
     }
 

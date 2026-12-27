@@ -205,7 +205,9 @@ export class VisemePlayer {
           ? Math.min(dur, audioWindow.endSec)
           : dur;
 
-      const level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
+      let level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
+      // A paused or ended audio element produces no sound, so keep the mouth closed.
+      if (audioEl && (audioEl.paused || audioEl.ended)) level = 0;
 
       // Before audio speech starts or after audio speech ends -> cleanly rest
       if (curTime < winStart - 0.03 || curTime > winEnd + 0.04) {

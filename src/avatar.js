@@ -9,9 +9,9 @@
  * - Bounded LRU decoded image cache + compressed Blob prefetch (<65 MB decoded RAM on iPhone) & WebGL context recovery
  */
 
-import { BehaviorDirector, OUT_OF_SPEECH_ONLY, MOTION_ACTIONS, ACTION_ALIASES } from "./behavior_director.js?v=20261227g";
+import { BehaviorDirector, OUT_OF_SPEECH_ONLY, MOTION_ACTIONS, ACTION_ALIASES, resolveCompatibleAction } from "./behavior_director.js?v=20261227h";
 
-const ASSET_VERSION = "20261227g";
+const ASSET_VERSION = "20261227h";
 const BASE_EMOTIONS = ["calm", "irony", "laughter", "concentration", "empathy", "surprise"];
 
 const VISEME_LIST = [
@@ -65,6 +65,7 @@ const PRELOAD_ACTIONS = [
 ];
 
 const MAX_DECODED_FULL = 14;    // 14 * 3.15 MB = ~44 MB max full frames
+const MAX_PATCH_BYTES = 42 * 1024 * 1024;
 const MAX_DECODED_PATCHES = 160; // tiny region/eye/viseme patches (~0.3 MB each)
 
 // Articulated, clearly readable motion curves for all 18 head, torso & shoulder actions (36-53)
@@ -246,15 +247,21 @@ void main() {
 
   // Natural video-call framing for both portrait phones (390x844) and desktop screens:
   // Keeps head, neck, and BOTH shoulders clearly visible with clean studio headroom!
-  if (cAsp < 0.72) {
+  if (cAsp < 0.60) {
     // Portrait phone: show ~96% of image width so both shoulders fit comfortably inside 390px
     float scaleX = 0.96;
     float scaleY = scaleX * (iAsp / max(0.25, cAsp));
     uv.x = (uv.x - 0.5) * scaleX + 0.5;
     // Place hair crown (~0.03) cleanly below top status bar (~12% from top)
     uv.y = uv.y * scaleY - 0.105;
+  } else if (cAsp < 0.90) {
+    // Centered desktop call panel or tablet: fill the panel with the portrait.
+    float scaleX = 1.0;
+    float scaleY = scaleX * (iAsp / cAsp);
+    uv.x = uv.x;
+    uv.y = uv.y * scaleY - 0.025;
   } else {
-    // Desktop / tablet / landscape: frame headroom + head + neck + both shoulders cleanly
+    // Wide canvas fallback.
     float scaleY = 0.80;
     float scaleX = scaleY * (cAsp / iAsp);
     uv.x = (uv.x - 0.5) * scaleX + 0.5;
@@ -343,6 +350,10 @@ export class AvatarController {
     this._fullImages = new Map();   // LRU: relPath -> HTMLImageElement (max MAX_DECODED_FULL)
     this._patchImages = new Map();  // LRU: relPath -> HTMLImageElement (max MAX_DECODED_PATCHES)
     this._pendingLoads = new Map();
+    this._objectUrls = new Map();
+    this.actionLog = [];
+    this._pendingFacial = false;
+    this._deferredSpeechAction = null;
     this._loadPromise = null;
     this._ready = false;
     this._torsoDrawn = false;
@@ -607,8 +618,13 @@ export class AvatarController {
           sc.width = rBox.w;
           sc.height = rBox.h;
           this._regionScratches[rKey] = { canvas: sc, ctx: sc.getContext("2d") };
-          const inner = rKey === "upper" ? 0.56 : rKey === "lower" ? 0.58 : 0.54;
-          this._regionMasks[rKey] = makeFeatheredMaskCanvas(rBox.w, rBox.h, 0.46, 0.45, inner);
+          const inner = rKey === "full" ? 0.72 : rKey === "upper" ? 0.56 : rKey === "lower" ? 0.58 : 0.62;
+          this._regionMasks[rKey] = makeFeatheredMaskCanvas(
+            rBox.w, rBox.h,
+            rKey === "full" ? 0.48 : 0.46,
+            rKey === "full" ? 0.49 : 0.45,
+            inner
+          );
         }
       }
 
@@ -631,17 +647,18 @@ export class AvatarController {
         if (entry?.full) decodePaths.push(entry.full);
         if (entry?.mid) decodePaths.push(entry.mid);
       }
-      if (this.manifest.eyesByEmotion) {
-        for (const emap of Object.values(this.manifest.eyesByEmotion)) {
-          for (const rel of Object.values(emap)) decodePaths.push(rel);
-        }
-      } else if (this.manifest.eyes) {
-        for (const rel of Object.values(this.manifest.eyes)) decodePaths.push(rel);
-      }
+      // Decode pinned visemes and current eyes first; other emotions' eyes load on demand.
       if (this.manifest.visemes) {
         for (const famMap of Object.values(this.manifest.visemes)) {
           for (const rel of Object.values(famMap)) decodePaths.push(rel);
         }
+      }
+      if (this.manifest.eyesByEmotion) {
+        for (const e of new Set([this._curEmotion, this._targetEmotion, "neutral"])) {
+          for (const rel of Object.values(this.manifest.eyesByEmotion[e] || {})) decodePaths.push(rel);
+        }
+      } else if (this.manifest.eyes) {
+        for (const rel of Object.values(this.manifest.eyes)) decodePaths.push(rel);
       }
 
       const uniqueStage2 = [...new Set(decodePaths)];
@@ -666,6 +683,11 @@ export class AvatarController {
         await Promise.all(uniqueAct.slice(i, i + 12).map((p) => this._loadImage(p).catch(() => null)));
       }
 
+      // Fetch compressed full-face variants; decode them only when an action needs them.
+      const fullCommon = Object.values(this.manifest.actions || {})
+        .flatMap((a) => [a.fullFace, a.fullFaceMid, a.fullFaceAlt, a.fullFaceAltMid])
+        .filter(Boolean);
+
       // Prefetch compressed blobs for any remaining facial action variants in background
       const blobPaths = [];
       for (const a of Object.values(this.manifest.actions || {})) {
@@ -677,7 +699,11 @@ export class AvatarController {
       }
       Promise.all(
         [...new Set(blobPaths)].map((p) => this._prefetchBlob(p).catch(() => null))
-      ).catch(() => {});
+      ).then(async () => {
+        for (let i = 0; i < fullCommon.length; i += 6) {
+          await Promise.all(fullCommon.slice(i, i + 6).map((p) => this._prefetchBlob(p).catch(() => null)));
+        }
+      }).catch(() => {});
 
       report(1.0);
       this._renderFrame();
@@ -719,6 +745,35 @@ export class AvatarController {
     return null;
   }
 
+  _pinnedPatches() {
+    const m = this.manifest;
+    const pinned = new Set();
+    if (!m) return pinned;
+    for (const fam of Object.values(m.visemes || {})) {
+      for (const p of Object.values(fam)) if (p) pinned.add(p);
+    }
+    for (const e of new Set([this._curEmotion, this._targetEmotion])) {
+      for (const p of Object.values(m.eyesByEmotion?.[e] || {})) if (p) pinned.add(p);
+    }
+    // Keep neutral blink frames as a fallback during emotion transitions.
+    if (m.eyes?.blink_half) pinned.add(m.eyes.blink_half);
+    if (m.eyes?.blink_full) pinned.add(m.eyes.blink_full);
+    for (const fa of [this._facialAction, this._prevFacialAction]) {
+      if (!fa) continue;
+      for (const p of [fa.framePath, fa.frameMidPath, fa.fullPath, fa.fullMidPath]) if (p) pinned.add(p);
+    }
+    for (const p of this._pendingActionPaths || []) pinned.add(p);
+    return pinned;
+  }
+
+  _preloadEmotionEyes(emotion) {
+    const set = this.manifest?.eyesByEmotion?.[emotion];
+    if (!set) return;
+    for (const p of Object.values(set)) {
+      if (p && !this._patchImages.has(p)) this._loadImage(p).catch(() => {});
+    }
+  }
+
   _putCachedImg(relPath, img) {
     const isFull = this._isFullFrame(relPath);
     const map = isFull ? this._fullImages : this._patchImages;
@@ -726,12 +781,18 @@ export class AvatarController {
     if (map.has(relPath)) map.delete(relPath);
     map.set(relPath, img);
 
-    // Pin critical core images from LRU eviction
-    const pinned = new Set([this.manifest?.neutral, this.manifest?.depth, this.manifest?.torsoExt]);
-    while (map.size > limit) {
+    const pinned = isFull
+      ? new Set([this.manifest?.neutral, this.manifest?.depth, this.manifest?.torsoExt])
+      : this._pinnedPatches();
+    pinned.add(relPath);
+    const decodedBytes = (img) => (img?.naturalWidth || img?.width || 0) * (img?.naturalHeight || img?.height || 0) * 4;
+    let bytes = 0;
+    if (!isFull) for (const value of map.values()) bytes += decodedBytes(value);
+    while (map.size > limit || (!isFull && bytes > MAX_PATCH_BYTES)) {
       let evicted = false;
       for (const key of map.keys()) {
         if (!pinned.has(key)) {
+          if (!isFull) bytes -= decodedBytes(map.get(key));
           map.delete(key);
           evicted = true;
           break;
@@ -756,24 +817,25 @@ export class AvatarController {
           blob = await resp.blob();
           this._blobs.set(relPath, blob);
         }
-        const objUrl = URL.createObjectURL(blob);
-        try {
-          const img = await new Promise((resolve, reject) => {
-            const el = new Image();
-            el.decoding = "async";
-            el.onload = () => {
-              const finish = () => resolve(el);
-              if (el.decode) el.decode().then(finish, finish);
-              else finish();
-            };
-            el.onerror = reject;
-            el.src = objUrl;
-          });
-          this._putCachedImg(relPath, img);
-          return img;
-        } finally {
-          URL.revokeObjectURL(objUrl);
+        // Safari may re-read the URL after decoding or when redrawing.
+        // Keep one reusable URL per asset until the controller is disposed.
+        let objUrl = this._objectUrls.get(relPath);
+        if (!objUrl) {
+          objUrl = URL.createObjectURL(blob);
+          this._objectUrls.set(relPath, objUrl);
         }
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.decoding = "async";
+          el.onload = () => {
+            if (el.decode) el.decode().then(() => resolve(el), () => resolve(el));
+            else resolve(el);
+          };
+          el.onerror = reject;
+          el.src = objUrl;
+        });
+        this._putCachedImg(relPath, img);
+        return img;
       } finally {
         this._pendingLoads.delete(relPath);
       }
@@ -854,6 +916,8 @@ export class AvatarController {
     this._patchImages.clear();
     this._blobs.clear();
     this._pendingLoads.clear();
+    for (const url of this._objectUrls.values()) URL.revokeObjectURL(url);
+    this._objectUrls.clear();
   }
 
   getAvailableEmotions() {
@@ -882,6 +946,8 @@ export class AvatarController {
     this.setViseme("rest", 1.0);
     // Invalidate any in-flight lazy-loaded facial action so it cannot fire after interrupt()
     this._facialToken++;
+    this._pendingFacial = false;
+    this._deferredSpeechAction = null;
     if (this._facialAction) {
       this._prevFacialAction = { ...this._facialAction, fadeT: 0, fadeDur: 0.14 };
       this._facialAction = null;
@@ -896,78 +962,131 @@ export class AvatarController {
     }
   }
 
+  _logAction(entry) {
+    this.actionLog.push({
+      t: Number(this._clock.toFixed(2)),
+      state: this._dialogueState,
+      emotion: this._targetEmotion,
+      ...entry,
+    });
+    if (this.actionLog.length > 300) this.actionLog.shift();
+  }
+
+  _compatibility(id) {
+    const emotion = this._targetEmotion || this._curEmotion;
+    return resolveCompatibleAction(id, emotion, this._targetEmotionIntensity);
+  }
+
   playAction(rawId, options = {}) {
     if (!rawId) return false;
-    const id = ACTION_ALIASES[rawId] || rawId;
+    let id = ACTION_ALIASES[rawId] || rawId;
+    const source = options.source || "cue";
     const isSpeaking = this._isSpeakingNow();
+
+    const compatible = options.force ? { id, scale: 1 } : this._compatibility(id);
+    if (!compatible) {
+      this._logAction({ id, source, result: "suppressed" });
+      return false;
+    }
+    const requestedId = id;
+    id = compatible.id;
+
     if (isSpeaking && OUT_OF_SPEECH_ONLY.has(id) && !options.force) {
+      // Silent mouth reactions requested by a cue play in the pause after speech.
+      if (source !== "auto") {
+        this._deferredSpeechAction = { id, options: { ...options, deferred: true } };
+        this._logAction({ id, source, result: "deferred" });
+        return true;
+      }
       return false;
     }
 
+    const meta = this.manifest?.actions?.[id];
+    const isMotion = MOTION_ACTIONS.has(id);
+    if (id !== "blink" && !meta && !isMotion) return false;
+
     this._lastActionId = id;
-    if (this.director) this.director.notifyActionPlayed(id);
+    if (this.director) {
+      this.director.notifyActionPlayed(id);
+      if (source !== "auto" && id !== "blink") this.director.notifyCue();
+    }
+    this._logAction({
+      id,
+      source,
+      result: requestedId !== id ? "replaced" : compatible.scale < 1 ? "softened" : "played",
+      ...(requestedId !== id ? { requested: requestedId } : {}),
+    });
 
     if (id === "blink") {
       if (this.director) this.director.triggerBlink();
       return true;
     }
 
-    const meta = this.manifest?.actions?.[id];
-    const isMotion = MOTION_ACTIONS.has(id);
-    if (!meta && !isMotion) return false;
-
-    const side = options.side || (meta?.frameAlt && Math.random() < 0.5 ? "alt" : "primary");
+    const hasAlt = !!(meta?.frameAlt || meta?.gazeAltKey);
+    const side = options.side || (hasAlt && Math.random() < 0.5 ? "alt" : "primary");
     const useAlt = side === "alt" && !!meta?.frameAlt;
     const sideSign = side === "alt" || side === "left" ? -1 : 1;
     const duration = Math.max(0.2, Number(options.duration) || meta?.duration || 1.0);
-    const strength = clamp(Number(options.strength ?? 1.0), 0.1, 1.0);
+    const strength = clamp(Number(options.strength ?? 1.0) * compatible.scale, 0.1, 1.0);
 
     // Slot 1: Motion actions (36-53) — run concurrently with facial actions!
     if (isMotion) {
-      this._motionAction = {
-        id,
-        sideSign,
-        duration,
-        strength,
-        t: 0,
-      };
+      this._motionAction = { id, sideSign, duration, strength, t: 0 };
       return true;
     }
 
-    // Slot 2: Facial actions (01-35) — crossfade cleanly if replacing an active facial action
+    // Slot 2: Facial actions (01-35)
     const framePath = useAlt ? meta.frameAlt : meta?.frame || null;
     const frameMidPath = useAlt ? (meta?.frameAltMid || null) : (meta?.frameMid || null);
+    const fullPath = useAlt ? (meta?.fullFaceAlt || null) : (meta?.fullFace || null);
+    const fullMidPath = useAlt ? (meta?.fullFaceAltMid || null) : (meta?.fullFaceMid || null);
     const anchorKey = useAlt ? `act:${id}:alt` : `act:${id}`;
     const region = meta?.region || "upper";
     const regionBox = meta?.regionBox || "upper";
 
-    // Gaze actions can map cleanly to per-emotion gaze patches when an emotion is active
     let gazePatchKey = meta?.gazePatchKey || null;
-    if (gazePatchKey && sideSign < 0) {
-      if (gazePatchKey === "gaze_right") gazePatchKey = "gaze_left";
-      else if (gazePatchKey === "gaze_left") gazePatchKey = "gaze_right";
-      else if (gazePatchKey === "gaze_up_right") gazePatchKey = "gaze_up_left";
-      else if (gazePatchKey === "gaze_up_left") gazePatchKey = "gaze_up_right";
-    }
+    if (sideSign < 0 && meta?.gazeAltKey) gazePatchKey = meta.gazeAltKey;
 
     const token = ++this._facialToken;
+    this._pendingFacial = false;
+
+    if (id === "gaze.return" && this.director) {
+      this.director.gazeKey = null;
+      this.director.gazeWeight = 0;
+    }
+
     const startFacial = () => {
-      // Stale load or speech-started guard: never fire after interrupt() or replacement!
       if (token !== this._facialToken) return;
-      if (this._isSpeakingNow() && OUT_OF_SPEECH_ONLY.has(id) && !options.force) return;
+      this._pendingFacial = false;
+      this._pendingActionPaths = [];
+      if (this._isSpeakingNow() && OUT_OF_SPEECH_ONLY.has(id) && !options.force) {
+        if (source !== "auto") this._deferredSpeechAction = { id, options: { ...options, deferred: true } };
+        return;
+      }
+      if (!options.force && !this._compatibility(id)) return;
 
       if (this._facialAction) {
-        this._prevFacialAction = { ...this._facialAction, fadeT: 0, fadeDur: 0.18 };
+        const prev = this._facialAction;
+        // Gaze switches are saccades: never overlap two different iris positions.
+        this._prevFacialAction =
+          prev.region === "gaze" || region === "gaze"
+            ? null
+            : { ...prev, fadeT: 0, fadeDur: 0.18 };
+      }
+      if (region === "gaze" && this.director) {
+        this.director.gazeKey = null;
+        this.director.gazeWeight = 0;
       }
       this._facialAction = {
         id,
         framePath,
         frameMidPath,
+        fullPath,
+        fullMidPath,
         anchorKey,
         region,
         regionBox,
         gazePatchKey,
-        gazePatchStrength: meta?.gazePatchStrength ?? 1.0,
         sideSign,
         duration,
         strength,
@@ -978,14 +1097,48 @@ export class AvatarController {
       };
     };
 
-    if (framePath && !this._getCachedImg(framePath)) {
-      const loaders = [this._loadImage(framePath)];
-      if (frameMidPath) loaders.push(this._loadImage(frameMidPath));
-      Promise.all(loaders).then(startFacial).catch(() => {});
+    const needed = [];
+    if (region === "gaze") {
+      const keys = [gazePatchKey];
+      if (id === "gaze.notes") keys.push("gaze_down");
+      for (const k of keys) {
+        if (!k) continue;
+        const p = this._preferredEyePath(k);
+        if (p) needed.push(p);
+      }
+    } else {
+      if (this._usesFullFace() && fullPath) {
+        needed.push(fullPath);
+        if (fullMidPath) needed.push(fullMidPath);
+      } else {
+        if (framePath) needed.push(framePath);
+        if (frameMidPath) needed.push(frameMidPath);
+      }
+    }
+    const missing = needed.filter((p) => !this._patchImages.has(p));
+    this._pendingActionPaths = missing.length ? needed : [];
+    if (missing.length) {
+      this._pendingFacial = true;
+      Promise.all(needed.map((p) => this._loadImage(p).catch(() => null))).then(startFacial).catch(() => {
+        if (token === this._facialToken) this._pendingFacial = false;
+      });
     } else {
       startFacial();
     }
     return true;
+  }
+
+  _usesFullFace() {
+    return this._curEmotion === "calm" || this._curEmotionIntensity <= 0.30;
+  }
+
+  _preferredEyePath(key) {
+    const m = this.manifest;
+    if (!m || !key) return null;
+    if (this._curEmotionIntensity > 0.30 && m.eyesByEmotion?.[this._curEmotion]?.[key]) {
+      return m.eyesByEmotion[this._curEmotion][key];
+    }
+    return m.eyes?.[key] || null;
   }
 
   setIdleEnabled(enabled) {
@@ -998,6 +1151,16 @@ export class AvatarController {
     this._targetEmotionRaw = key;
     this._targetEmotion = mapped.base;
     this._targetEmotionIntensity = clamp(intensity * mapped.gain, 0, 1);
+    if (this._ready) {
+      this._preloadEmotionEyes(mapped.base);
+      const fa = this._facialAction;
+      if (fa && fa.region !== "gaze") {
+        const full = mapped.base === "calm";
+        for (const p of full ? [fa.fullPath, fa.fullMidPath] : [fa.framePath, fa.frameMidPath]) {
+          if (p) this._getImg(p);
+        }
+      }
+    }
     // NOTE: _activeFamily follows the DISPLAYED emotion (_curEmotion) inside _step(), never snaps here!
     if (transitionSpeed != null) {
       this._emotionSpeed = Math.max(1.5, Number(transitionSpeed));
@@ -1119,10 +1282,11 @@ export class AvatarController {
     }
     targetEmotions[this._targetEmotion] = Number(this._targetEmotionIntensity.toFixed(2));
 
-    const estMemMB =
-      this._fullImages.size * 3.15 +
-      this._patchImages.size * 0.35 +
-      (this._blobs.size * 0.014);
+    let decoded = 0;
+    for (const map of [this._fullImages, this._patchImages]) {
+      for (const img of map.values()) decoded += (img.naturalWidth || img.width || 0) * (img.naturalHeight || img.height || 0) * 4;
+    }
+    const estMemMB = decoded / (1024 * 1024) + this._blobs.size * 0.014;
 
     return {
       ready: this._ready,
@@ -1254,11 +1418,19 @@ export class AvatarController {
       if (u >= 1) this._motionAction = null;
     }
 
+    // Play a silent mouth reaction from a cue once the avatar has finished speaking.
+    if (this._deferredSpeechAction && !this._isSpeakingNow()) {
+      const deferred = this._deferredSpeechAction;
+      this._deferredSpeechAction = null;
+      this.playAction(deferred.id, deferred.options);
+      if (this.director) this.director._postSpeechTimer = 0;
+    }
+
     // 4. Behavior director (aware of both slots & current displayed emotion)
     if (this.director) {
       const suggested = this.director.update(dt, {
         isSpeaking: this._isSpeakingNow(),
-        hasFacialAction: !!this._facialAction,
+        hasFacialAction: !!(this._facialAction || this._pendingFacial),
         hasMotionAction: !!this._motionAction,
         emotion: this._curEmotion,
       });
@@ -1311,35 +1483,73 @@ export class AvatarController {
     this._compCtx.restore();
   }
 
-  // Draw two-stage or single-stage region-cropped facial action so it COMBINES with the active emotion!
+  // On a calm base, show the complete facial expression. During an emotion,
+  // combine a regional action with that emotion.
   _drawFacialActionOverlay(fa, alpha, refAnchors, curAnchors, ei) {
     if (!fa || alpha <= 0.01) return;
 
-    // Gaze actions during an emotion use the per-emotion gaze patches (preserving 100% of emotion brows/mouth!)
     if (fa.region === "gaze") {
-      if (!fa.gazePatchKey) return; // gaze.return -> cleanly centers gaze
-      const gAlpha = clamp(alpha * (fa.gazePatchStrength ?? 1.0), 0, 1);
-      this._drawEmotionAlignedEyePatch(fa.gazePatchKey, gAlpha, ei, curAnchors);
+      if (!fa.gazePatchKey) return;
+      // Fast saccade: opaque eyes for the whole glance, then an immediate return.
+      const u = fa.t / Math.max(0.05, fa.duration);
+      if (u >= 0.88 || fa.fadingOut) return;
+      let key = fa.gazePatchKey;
+      if (fa.id === "gaze.notes" && u >= 0.46) {
+        // A second small saccade, as if reading along a line of notes.
+        key = "gaze_down";
+      }
+      this._drawEmotionAlignedEyePatch(key, 1, ei, curAnchors);
       return;
     }
 
-    const box = this.manifest.regionBoxes?.[fa.regionBox];
-    const scratchObj = this._regionScratches[fa.regionBox];
-    const mask = this._regionMasks[fa.regionBox];
-    if (!box || !scratchObj || !mask) return;
+    // Emotion may change while an action is already running.
+    if (this._curEmotion !== "calm" && ei >= 0.35) {
+      const c = resolveCompatibleAction(fa.id, this._curEmotion, ei);
+      if (!c) return;
+    }
 
-    const actImg = this._getImg(fa.framePath);
-    if (!actImg) return;
-    const midImg = fa.frameMidPath ? this._getImg(fa.frameMidPath) : null;
+    const useFull = !!fa.fullPath && (this._curEmotion === "calm" || ei <= 0.30);
+    let boxKey = useFull ? "full" : fa.regionBox;
+    let primary = useFull ? fa.fullPath : fa.framePath;
+    let middle = useFull ? fa.fullMidPath : fa.frameMidPath;
 
+    let actImg = this._getImg(primary);
+    if (!actImg && useFull) {
+      boxKey = fa.regionBox;
+      primary = fa.framePath;
+      middle = fa.frameMidPath;
+      actImg = this._getImg(primary);
+    }
+    const box = this.manifest.regionBoxes?.[boxKey];
+    const scratchObj = this._regionScratches[boxKey];
+    const mask = this._regionMasks[boxKey];
+    if (!box || !scratchObj || !mask || !actImg) return;
+
+    const midImg = middle ? this._getImg(middle) : null;
     const { canvas: sc, ctx: sctx } = scratchObj;
     const { w, h, x, y } = box;
 
-    // Composite mid -> full inside scratch canvas first, then apply feathered region mask ONCE (zero double-feathering!)
     sctx.clearRect(0, 0, w, h);
     sctx.globalCompositeOperation = "source-over";
     let stampAlpha = alpha;
-    if (midImg) {
+
+    if (fa.id === "nose.wrinkle" || fa.id === "wink" || fa.id === "jaw.drop") {
+      // Large feature changes smear when crossfaded for too long.
+      // Use distinct poses and only a very short blend between them.
+      if (midImg && alpha < 0.72) {
+        sctx.globalAlpha = 1;
+        sctx.drawImage(midImg, 0, 0, w, h);
+        stampAlpha = 1;
+      } else {
+        sctx.globalAlpha = 1;
+        sctx.drawImage(actImg, 0, 0, w, h);
+        stampAlpha = 1;
+      }
+      // Preserve softened strength for compatible-but-reduced actions.
+      if (fa.strength < 0.75 && fa.id !== "nose.wrinkle") {
+        stampAlpha *= Math.max(0.65, fa.strength);
+      }
+    } else if (midImg) {
       if (alpha <= 0.5) {
         sctx.globalAlpha = 1;
         sctx.drawImage(midImg, 0, 0, w, h);
@@ -1361,11 +1571,13 @@ export class AvatarController {
     sctx.drawImage(mask, 0, 0, w, h);
     sctx.globalCompositeOperation = "source-over";
 
-    // Align lower-face actions to current mouth anchor, upper/mid to eye anchor
-    const aRef = fa.regionBox === "lower" ? refAnchors?.mouth : refAnchors?.eyes;
-    const aCur = fa.regionBox === "lower" ? curAnchors?.mouth : curAnchors?.eyes;
-    const dx = aCur && aRef ? clamp(aCur.cx - aRef.cx, -12, 12) : 0;
-    const dy = aCur && aRef ? clamp(aCur.cy - aRef.cy, -12, 12) : 0;
+    let dx = 0, dy = 0;
+    if (boxKey !== "full") {
+      const aRef = boxKey === "lower" ? refAnchors?.mouth : refAnchors?.eyes;
+      const aCur = boxKey === "lower" ? curAnchors?.mouth : curAnchors?.eyes;
+      dx = aCur && aRef ? clamp(aCur.cx - aRef.cx, -12, 12) : 0;
+      dy = aCur && aRef ? clamp(aCur.cy - aRef.cy, -12, 12) : 0;
+    }
 
     this._compCtx.save();
     this._compCtx.globalAlpha = clamp(stampAlpha, 0, 1);
@@ -1373,74 +1585,59 @@ export class AvatarController {
     this._compCtx.restore();
   }
 
-  // Aligns per-emotion eye patch relative to the EXACT frame it was cropped from, and blends cleanly on partial emotions
   _drawEmotionAlignedEyePatch(patchKey, alpha, ei, curAnchors) {
     if (!this.manifest?.eyeBox || alpha <= 0.01) return;
     const box = this.manifest.eyeBox;
     const emoKey = this._curEmotion;
-    const hasEmoSet = !!(this.manifest.eyesByEmotion?.[emoKey]?.[patchKey]);
-    const neutralPatch = this._getImg(this.manifest.eyes?.[patchKey]);
-    const emoPatch = hasEmoSet ? this._getImg(this.manifest.eyesByEmotion[emoKey][patchKey]) : null;
+    const emoPath = this.manifest.eyesByEmotion?.[emoKey]?.[patchKey];
+    const neutralPath = this.manifest.eyes?.[patchKey];
+
+    // Select a single opaque eye image. Mixing two gaze images doubles the irises.
+    let useEmo = !!emoPath && ei > 0.30;
+    let patch = this._getImg(useEmo ? emoPath : neutralPath);
+    if (!patch) {
+      const fallback = this._getCachedImg(useEmo ? neutralPath : emoPath);
+      if (fallback) {
+        patch = fallback;
+        useEmo = !useEmo;
+      }
+    }
+    if (!patch) {
+      // Hold the last available gaze patch instead of flashing back to the base.
+      const last = this._lastGaze;
+      if (last && last.key === patchKey) {
+        patch = last.img;
+        useEmo = last.useEmo;
+      }
+    }
+    if (!patch) return;
+    this._lastGaze = { key: patchKey, img: patch, useEmo };
 
     const neutralEyeAnchor = this.manifest.anchors?.neutral?.eyes;
-    const emoEyeAnchor = this.manifest.anchors?.[`emo:${emoKey}`]?.eyes || neutralEyeAnchor;
-
-    // Avoid mismatched eye patch when emotion is partially blended (0.30..0.72)
-    if (!emoPatch || ei <= 0.30) {
-      this._drawFeatheredPatch(
-        neutralPatch, box, neutralEyeAnchor, curAnchors?.eyes,
-        this._eyeScratch, this._eyeCtx, this._eyeMask, alpha
-      );
-      return;
-    }
-    if (ei >= 0.72 || !neutralPatch) {
-      // Exact self-alignment relative to the emotion frame it was cropped from!
-      this._drawFeatheredPatch(
-        emoPatch, box, emoEyeAnchor, curAnchors?.eyes,
-        this._eyeScratch, this._eyeCtx, this._eyeMask, alpha
-      );
-      return;
-    }
-
-    // Smooth crossfade inside scratch canvas during partial emotion blend
-    const mixT = smoothstep01((ei - 0.30) / 0.42);
-    const { w, h, x, y } = box;
-    const sctx = this._eyeCtx;
-    sctx.clearRect(0, 0, w, h);
-    sctx.globalCompositeOperation = "source-over";
-    sctx.globalAlpha = 1;
-    sctx.drawImage(neutralPatch, 0, 0, w, h);
-    sctx.globalAlpha = mixT;
-    sctx.drawImage(emoPatch, 0, 0, w, h);
-    sctx.globalAlpha = 1;
-    sctx.globalCompositeOperation = "destination-in";
-    sctx.drawImage(this._eyeMask, 0, 0, w, h);
-    sctx.globalCompositeOperation = "source-over";
-
-    const blendedRef = {
-      cx: neutralEyeAnchor.cx * (1 - mixT) + emoEyeAnchor.cx * mixT,
-      cy: neutralEyeAnchor.cy * (1 - mixT) + emoEyeAnchor.cy * mixT,
-    };
-    const dx = curAnchors?.eyes ? clamp(curAnchors.eyes.cx - blendedRef.cx, -12, 12) : 0;
-    const dy = curAnchors?.eyes ? clamp(curAnchors.eyes.cy - blendedRef.cy, -12, 12) : 0;
-
-    this._compCtx.save();
-    this._compCtx.globalAlpha = clamp(alpha, 0, 1);
-    this._compCtx.drawImage(this._eyeScratch, Math.round(x + dx), Math.round(y + dy), w, h);
-    this._compCtx.restore();
+    const ref = useEmo
+      ? (this.manifest.anchors?.[`emo:${emoKey}`]?.eyes || neutralEyeAnchor)
+      : neutralEyeAnchor;
+    this._drawFeatheredPatch(
+      patch, box, ref, curAnchors?.eyes,
+      this._eyeScratch, this._eyeCtx, this._eyeMask, 1
+    );
   }
 
-  // Strictly monotonic blink close & open (zero flicker at bp=0.45, exact emotion alignment!)
+  // Opaque blink poses: open -> half -> closed -> half -> open.
   _drawMonotonicBlink(bp, ei, curAnchors) {
-    if (!this.manifest?.eyeBox || bp <= 0.02) return;
+    if (!this.manifest?.eyeBox || bp <= 0.08) return;
     const box = this.manifest.eyeBox;
-    const emoKey = ei >= 0.55 && this.manifest.eyesByEmotion?.[this._curEmotion]
+    let emoKey = ei > 0.30 && this.manifest.eyesByEmotion?.[this._curEmotion]
       ? this._curEmotion
       : "neutral";
-    const eyeSet = this.manifest.eyesByEmotion?.[emoKey] || this.manifest.eyes;
-    const halfImg = this._getImg(eyeSet?.blink_half) || this._getImg(this.manifest.eyes?.blink_half);
-    const fullImg = this._getImg(eyeSet?.blink_full) || this._getImg(this.manifest.eyes?.blink_full);
-    if (!halfImg && !fullImg) return;
+    let eyeSet = this.manifest.eyesByEmotion?.[emoKey] || this.manifest.eyes;
+    const key = bp < 0.68 ? "blink_half" : "blink_full";
+    let img = this._getImg(eyeSet?.[key]);
+    if (!img) {
+      img = this._getImg(this.manifest.eyes?.[key]);
+      emoKey = "neutral";
+    }
+    if (!img) return;
 
     const srcEyeAnchor = emoKey === "neutral"
       ? this.manifest.anchors?.neutral?.eyes
@@ -1450,26 +1647,8 @@ export class AvatarController {
     const sctx = this._eyeCtx;
     sctx.clearRect(0, 0, w, h);
     sctx.globalCompositeOperation = "source-over";
-
-    let stampAlpha = 1.0;
-    if (bp <= 0.50 && halfImg) {
-      // Phase 1 (0.0 -> 0.5): smoothly close from open -> half-closed
-      sctx.globalAlpha = 1;
-      sctx.drawImage(halfImg, 0, 0, w, h);
-      stampAlpha = smoothstep01(bp / 0.50);
-    } else if (fullImg) {
-      // Phase 2 (0.5 -> 1.0): half-closed at 1.0 + smoothly crossfade to full-closed inside scratch!
-      const t = smoothstep01((bp - 0.50) / 0.50);
-      if (halfImg) {
-        sctx.globalAlpha = 1;
-        sctx.drawImage(halfImg, 0, 0, w, h);
-      }
-      sctx.globalAlpha = t;
-      sctx.drawImage(fullImg, 0, 0, w, h);
-      stampAlpha = 1.0;
-    }
-
     sctx.globalAlpha = 1;
+    sctx.drawImage(img, 0, 0, w, h);
     sctx.globalCompositeOperation = "destination-in";
     sctx.drawImage(this._eyeMask, 0, 0, w, h);
     sctx.globalCompositeOperation = "source-over";
@@ -1478,7 +1657,7 @@ export class AvatarController {
     const dy = curAnchors?.eyes && srcEyeAnchor ? clamp(curAnchors.eyes.cy - srcEyeAnchor.cy, -12, 12) : 0;
 
     this._compCtx.save();
-    this._compCtx.globalAlpha = clamp(stampAlpha, 0, 1);
+    this._compCtx.globalAlpha = 1;
     this._compCtx.drawImage(this._eyeScratch, Math.round(x + dx), Math.round(y + dy), w, h);
     this._compCtx.restore();
   }
@@ -1558,7 +1737,8 @@ export class AvatarController {
       if (actAlpha > 0.01) {
         this._drawFacialActionOverlay(this._facialAction, actAlpha, refAnchors, curAnchors, ei);
         const r = this._facialAction.region;
-        if (actAlpha > 0.15 && (r === "upper" || r === "mid" || r === "gaze")) {
+        const fullFace = !!this._facialAction.fullPath && (this._curEmotion === "calm" || ei <= 0.30);
+        if ((r === "gaze" || actAlpha > 0.15) && (r === "upper" || r === "mid" || r === "gaze" || fullFace)) {
           actOwnsUpper = true;
         }
       }
@@ -1567,11 +1747,20 @@ export class AvatarController {
     // 4. Single-mouth Viseme compositing with neural half-open intermediates (A_50 / O_50) — ZERO double mouth!
     const fam = this._activeFamily;
     const famMap = this.manifest.visemes?.[fam] || this.manifest.visemes?.neutral;
-    const visRefAnchor = this.manifest.visemeAnchors?.[fam] || refAnchors?.mouth;
+    let visRefAnchor = this.manifest.visemeAnchors?.[fam] || refAnchors?.mouth;
     if (mouthActive && famMap && this.manifest.visemeBox) {
-      const midKey = (top1 === "A" || top1 === "O") ? `${top1}_50` : null;
-      const pFull = this._getImg(famMap[top1]) || this._getImg(this.manifest.visemes?.neutral?.[top1]);
-      const pMid = midKey ? (this._getImg(famMap[midKey]) || this._getImg(this.manifest.visemes?.neutral?.[midKey])) : null;
+      let midKey = (top1 === "A" || top1 === "O") ? `${top1}_50` : null;
+      let pFull = this._getImg(famMap[top1]) || this._getImg(this.manifest.visemes?.neutral?.[top1]);
+      let pMid = midKey ? (this._getImg(famMap[midKey]) || this._getImg(this.manifest.visemes?.neutral?.[midKey])) : null;
+
+      if (pFull) {
+        this._lastViseme = { pFull, pMid, visRefAnchor };
+      } else if (this._lastViseme) {
+        // Avoid a one-frame flash to the base mouth while the requested patch loads.
+        pFull = this._lastViseme.pFull;
+        pMid = this._lastViseme.pMid;
+        visRefAnchor = this._lastViseme.visRefAnchor;
+      }
 
       if (pMid && pFull && w1 < 0.72) {
         // Two-stage neural mouth opening/closing: rest -> half-open (A_50/O_50) -> full
@@ -1613,13 +1802,17 @@ export class AvatarController {
     if (this.manifest.eyeBox && this.director) {
       const gw = this.director.gazeWeight || 0;
       const gk = this.director.gazeKey;
-      if (gk && gw > 0.03 && !actOwnsUpper) {
-        this._drawEmotionAlignedEyePatch(gk, gw, ei, curAnchors);
+      if (gk && gw > 0.03 && !actOwnsUpper && this._facialAction?.id !== "gaze.return") {
+        this._drawEmotionAlignedEyePatch(gk, 1, ei, curAnchors);
       }
 
       const bp = this.director.blinkPhase || 0;
-      const faId = this._facialAction?.id || "";
-      if (bp > 0.02 && faId !== "wink" && !(actOwnsUpper && actAlpha > 0.55)) {
+      const fa = this._facialAction;
+      const faId = fa?.id || "";
+      // Blink naturally over gaze and subtle expressions. Skip only when an
+      // action already closes or strongly changes the eyes.
+      const closesEyes = faId === "wink" || faId === "nose.wrinkle" || faId === "eyes.inspect";
+      if (bp > 0.02 && !(closesEyes && actAlpha > 0.15)) {
         this._drawMonotonicBlink(bp, ei, curAnchors);
       }
     }

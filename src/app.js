@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227g";
-import { VisemePlayer } from "./visemes.js?v=20261227g";
+import { AvatarController } from "./avatar.js?v=20261227h";
+import { VisemePlayer } from "./visemes.js?v=20261227h";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227g";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227g";
+} from "./expressions.js?v=20261227h";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227h";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,7 +20,7 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227g";
+} from "./llm.js?v=20261227h";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/jess";
@@ -484,9 +484,9 @@ function applyEmotionAndActionCue(cue) {
     avatar.setEmotion(cue.emotion, 1.0, { transitionSpeed: 8.5 });
   }
   if (cue.action) {
-    avatar.playAction?.(cue.action);
+    avatar.playAction?.(cue.action, { source: cue.explicit ? "cue" : "inference" });
   } else if (cue.nod) {
-    avatar.playAction?.("nod");
+    avatar.playAction?.("nod", { source: "inference" });
   }
 }
 
@@ -503,6 +503,16 @@ async function speakSingleSentence(parsed, myToken) {
   if (cues.length) {
     applyEmotionAndActionCue(cues[0]);
   }
+  // The first cue already played above; do not restart it when audio begins.
+  let skipInitialCue = cues.length > 0;
+  const onTimedCue = (cue) => {
+    if (skipInitialCue && cue === cues[0]) {
+      skipInitialCue = false;
+      return;
+    }
+    skipInitialCue = false;
+    applyEmotionAndActionCue(cue);
+  };
 
   // Prefetch next sentence in queue while this one plays (zero inter-sentence gap)
   if (speechQueue.length > 0 && shouldUseProviderTts()) {
@@ -527,7 +537,7 @@ async function speakSingleSentence(parsed, myToken) {
       visemePlayer?.start(cleanText, {
         rate: 1.0,
         emotionCues: cues,
-        onEmotionCue: applyEmotionAndActionCue,
+        onEmotionCue: onTimedCue,
         onComplete: resolve,
         onStop: resolve,
       });
@@ -551,7 +561,7 @@ async function speakSingleSentence(parsed, myToken) {
         hideBlockedAudioPrompt();
         visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
           emotionCues: cues,
-          onEmotionCue: applyEmotionAndActionCue,
+          onEmotionCue: onTimedCue,
           audioWindow: speech.getAudioWindow(),
         });
       },
@@ -602,7 +612,7 @@ async function speakSingleSentence(parsed, myToken) {
         visemePlayer?.start(cleanText, {
           rate: 1.02,
           emotionCues: cues,
-          onEmotionCue: applyEmotionAndActionCue,
+          onEmotionCue: onTimedCue,
         });
         visemePlayer?.setExternalEndControlled(true);
       },
@@ -626,7 +636,7 @@ async function speakSingleSentence(parsed, myToken) {
       visemePlayer?.start(cleanText, {
         rate: 1.02,
         emotionCues: cues,
-        onEmotionCue: applyEmotionAndActionCue,
+        onEmotionCue: onTimedCue,
         onComplete: finish,
       });
     }
@@ -1234,6 +1244,7 @@ async function init() {
     avatar,
     speech,
     callMic,
+    visemePlayer,
   };
 
   const ro = new ResizeObserver(() => {
