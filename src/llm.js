@@ -1,10 +1,13 @@
 /**
  * Multi-provider LLM client for direct browser calls
  * (Grok xAI, OpenAI, Anthropic, OpenRouter, Custom OpenAI-compatible).
- * Keys are stored ONLY in browser localStorage and sent ONLY to the chosen provider.
+ * Keys are stored only on the user's device and sent directly to the chosen provider.
  */
 
 export const STORAGE_KEY = "avatar_app_settings_v1";
+
+export const DEFAULT_CHAT_TIMEOUT_MS = 35000;
+export const DEFAULT_TEST_TIMEOUT_MS = 20000;
 
 export const XAI_FEMALE_VOICES = [
   { id: "ara", label: "Ara — тёплый и дружелюбный (женский)" },
@@ -32,10 +35,10 @@ export const PROVIDERS = {
     modelsEndpoint: "https://api.x.ai/v1/models",
     ttsEndpoint: "https://api.x.ai/v1/tts",
     defaultModel: "grok-4.7",
-    fallbackModels: ["grok-4.7", "grok-4-fast-non-reasoning", "grok-3", "grok-3-mini"],
+    fallbackModels: ["grok-4.7", "grok-4.3", "grok-4-fast-non-reasoning", "grok-3", "grok-3-mini"],
     format: "openai",
     hasTts: true,
-    corsNote: "Прямые запросы и нейроголос xAI работают из браузера. Из РФ может потребоваться VPN.",
+    corsNote: "Есть встроенный женский голос. В некоторых регионах требуется VPN.",
     keyPlaceholder: "xai-...",
   },
   openai: {
@@ -45,10 +48,10 @@ export const PROVIDERS = {
     modelsEndpoint: "https://api.openai.com/v1/models",
     ttsEndpoint: "https://api.openai.com/v1/audio/speech",
     defaultModel: "gpt-5.6-luna",
-    fallbackModels: ["gpt-5.6-luna", "gpt-4.1-mini", "gpt-4o-mini"],
+    fallbackModels: ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-4.1-mini"],
     format: "openai",
     hasTts: true,
-    corsNote: "Прямые запросы поддерживаются. Из РФ требуется VPN. При неверном ключе браузер покажет сетевую ошибку.",
+    corsNote: "Есть встроенный женский голос. В некоторых регионах требуется VPN.",
     keyPlaceholder: "sk-...",
   },
   anthropic: {
@@ -61,7 +64,7 @@ export const PROVIDERS = {
     fallbackModels: ["claude-haiku-5-5", "claude-sonnet-5-6"],
     format: "anthropic",
     hasTts: false,
-    corsNote: "Прямые запросы поддерживаются (CORS включён). Из РФ может потребоваться VPN.",
+    corsNote: "Используется голос устройства. В некоторых регионах требуется VPN.",
     keyPlaceholder: "sk-ant-...",
   },
   openrouter: {
@@ -71,32 +74,32 @@ export const PROVIDERS = {
     modelsEndpoint: "https://openrouter.ai/api/v1/models",
     ttsEndpoint: "",
     defaultModel: "x-ai/grok-4.7",
-    fallbackModels: ["x-ai/grok-4.7", "openai/gpt-4o-mini", "anthropic/claude-haiku-5-5"],
+    fallbackModels: ["x-ai/grok-4.7", "openai/gpt-4.1-mini", "anthropic/claude-haiku-5-5"],
     format: "openai",
     hasTts: false,
-    corsNote: "Единый ключ для Grok, GPT и Claude с поддержкой CORS из браузера.",
+    corsNote: "Один ключ для Grok, GPT и Claude. Используется голос устройства.",
     keyPlaceholder: "sk-or-v1-...",
   },
   custom: {
     id: "custom",
-    label: "Свой OpenAI-совместимый API",
+    label: "Свой сервер API",
     endpoint: "",
     modelsEndpoint: "",
     ttsEndpoint: "",
-    defaultModel: "gpt-4o-mini",
+    defaultModel: "gpt-4.1-mini",
     fallbackModels: [],
     format: "openai",
     hasTts: false,
-    corsNote: "Укажите базовый URL (например, https://openrouter.ai/api/v1). Сервер должен разрешать CORS.",
-    keyPlaceholder: "API-ключ",
+    corsNote: "Укажите адрес вашего сервера API.",
+    keyPlaceholder: "Ключ доступа",
   },
 };
 
 export function cleanApiKey(raw) {
-  return String(raw || "")
-    .replace(/[\u200B-\u200D\uFEFF\r\n\t]/g, "")
-    .trim()
-    .replace(/^["']|["']$/g, "")
+  return (raw || "")
+    .replace(/[\u200B-\u200D\uFEFF\s]+/g, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .replace(/^Bearer/i, "")
     .trim();
 }
 
@@ -123,7 +126,7 @@ export function getDefaultSettings() {
     },
     customBaseUrl: "",
     voiceURI: "",
-    ttsMode: "auto", // "auto" (provider neural TTS -> browser fallback) | "browser"
+    ttsMode: "auto", // "auto" (provider voice if available, else device) | "browser"
     xaiVoice: "ara",
     openaiVoice: "nova",
     muted: false,
@@ -140,16 +143,42 @@ export function loadSettings() {
     for (const k of Object.keys(mergedKeys)) {
       mergedKeys[k] = cleanApiKey(mergedKeys[k]);
     }
-    return {
+
+    let provider = PROVIDERS[parsed.provider] ? parsed.provider : defaults.provider;
+    let migrated = false;
+
+    // If a previously saved key sits under the wrong provider, move it to the provider its prefix indicates.
+    for (const prov of ["xai", "openai", "anthropic", "openrouter"]) {
+      const k = mergedKeys[prov];
+      if (!k) continue;
+      const detected = detectProviderFromKey(k);
+      if (detected && detected !== prov) {
+        if (!mergedKeys[detected]) {
+          mergedKeys[detected] = k;
+          mergedKeys[prov] = "";
+          if (provider === prov) {
+            provider = detected;
+          }
+          migrated = true;
+        }
+      }
+    }
+
+    const result = {
       ...defaults,
       ...parsed,
-      provider: PROVIDERS[parsed.provider] ? parsed.provider : defaults.provider,
+      provider,
       apiKeys: mergedKeys,
       models: { ...defaults.models, ...(parsed.models || {}) },
       ttsMode: parsed.ttsMode === "browser" ? "browser" : "auto",
       xaiVoice: parsed.xaiVoice || defaults.xaiVoice,
       openaiVoice: parsed.openaiVoice || defaults.openaiVoice,
     };
+
+    if (migrated) {
+      saveSettings(result);
+    }
+    return result;
   } catch (_) {
     return defaults;
   }
@@ -195,24 +224,32 @@ function isModelUnavailableError(status, bodyText) {
   );
 }
 
+function isUnsupportedParamError(status, bodyText) {
+  if (status !== 400 && status !== 422) return false;
+  const lower = (bodyText || "").toLowerCase();
+  return (
+    lower.includes("reasoning_effort") ||
+    lower.includes("max_completion_tokens") ||
+    lower.includes("max_tokens")
+  );
+}
+
 export function formatHttpError(status, bodyText, providerId) {
   const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
   const providerLabel = cfg.label;
   const lower = (bodyText || "").toLowerCase();
 
-  // Region / country restrictions (common for users in Russia without VPN)
   if (
     lower.includes("unsupported_country") ||
     lower.includes("country, region, or territory not supported") ||
     lower.includes("not available in your country") ||
     lower.includes("region is not supported") ||
-    lower.includes("geo") && status === 403 ||
+    (lower.includes("geo") && status === 403) ||
     (status === 403 && (lower.includes("cloudflare") || lower.includes("access denied") || lower.includes("forbidden")))
   ) {
-    return `Доступ к ${providerLabel} ограничен в вашем регионе (код ${status}). Включите VPN и попробуйте снова.`;
+    return `Доступ к ${providerLabel} ограничен в вашем регионе. Включите VPN и попробуйте снова.`;
   }
 
-  // Invalid / missing API key (note: xAI returns HTTP 400 with "Incorrect API key provided")
   if (
     status === 401 ||
     lower.includes("incorrect api key") ||
@@ -222,10 +259,9 @@ export function formatHttpError(status, bodyText, providerId) {
     lower.includes("authentication_error") ||
     lower.includes("unauthorized")
   ) {
-    return `Неверный API-ключ для ${providerLabel}. Проверьте, что ключ скопирован полностью и выбран правильный провайдер.`;
+    return `Неверный API-ключ для ${providerLabel}. Проверьте, что ключ скопирован полностью.`;
   }
 
-  // No credits / billing
   if (
     status === 402 ||
     lower.includes("insufficient_quota") ||
@@ -240,22 +276,21 @@ export function formatHttpError(status, bodyText, providerId) {
   }
 
   if (status === 403) {
-    return `Нет доступа к ${providerLabel} (403). Возможна блокировка по региону (нужен VPN) или ограничения у ключа.`;
+    return `Доступ к ${providerLabel} ограничен (403). Попробуйте включить VPN или проверьте права ключа.`;
   }
 
   if (status === 429) {
-    return `Превышен лимит запросов или квота ${providerLabel} (429). Подождите немного или проверьте баланс.`;
+    return `Превышен лимит запросов ${providerLabel} (429). Подождите немного или проверьте баланс.`;
   }
 
   if (isModelUnavailableError(status, bodyText)) {
-    return `Модель не найдена или недоступна у ${providerLabel} (код ${status}). Укажите другую модель в настройках.`;
+    return `Модель недоступна у ${providerLabel} (код ${status}). Выберите другую модель в настройках.`;
   }
 
   if (status >= 500) {
-    return `Сервер ${providerLabel} временно недоступен (код ${status}). Попробуйте повторить через несколько секунд.`;
+    return `Сервер ${providerLabel} временно недоступен (код ${status}). Попробуйте чуть позже.`;
   }
 
-  // Try to extract short provider message if available
   let detail = "";
   try {
     const parsed = JSON.parse(bodyText);
@@ -273,12 +308,47 @@ export function formatHttpError(status, bodyText, providerId) {
 export function formatNetworkError(providerId) {
   const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
   if (providerId === "openai") {
-    return `Не удалось связаться с OpenAI. Возможные причины: нужен VPN (региональная блокировка), неверный API-ключ (OpenAI скрывает ошибку 401 от браузера) или нет интернета.`;
+    return "Не удалось подключиться к OpenAI. Проверьте интернет, ключ или включите VPN.";
   }
   if (providerId === "custom") {
-    return `Сетевая ошибка при обращении к вашему API. Проверьте URL, интернет, VPN и разрешение CORS на сервере.`;
+    return "Не удалось подключиться к вашему серверу API. Проверьте адрес и интернет.";
   }
-  return `Не удалось связаться с ${cfg.label}. Проверьте интернет или включите VPN (провайдер может быть недоступен в вашем регионе).`;
+  return `Не удалось подключиться к ${cfg.label}. Проверьте интернет или включите VPN.`;
+}
+
+function createTimeoutController(externalSignal, timeoutMs) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    ctrl.abort();
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      ctrl.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs)
+    : null;
+
+  return {
+    signal: ctrl.signal,
+    isTimedOut: () => timedOut,
+    cleanup: () => {
+      if (timer) clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    },
+  };
 }
 
 function buildHeaders(cfg, key) {
@@ -301,12 +371,28 @@ function buildHeaders(cfg, key) {
   return headers;
 }
 
+function getReasoningEffort(providerId, model) {
+  const m = (model || "").toLowerCase();
+  if (providerId === "openai") {
+    // GPT-5.x models default to medium reasoning; "none" makes live dialogue fast and avoids empty replies.
+    if (/^gpt-5/.test(m)) return "none";
+    return null;
+  }
+  if (providerId === "xai") {
+    // grok-4.7 / 4.6 / 4.5 default to "high" reasoning and accept "low"; grok-4.3 accepts "none".
+    if (/^grok-4\.3/.test(m)) return "none";
+    if (/^grok-4\.[567]/.test(m)) return "low";
+    return null;
+  }
+  return null;
+}
+
 const NON_CHAT_MODEL_RE = /(embed|tts|stt|whisper|transcribe|audio|voice|image|video|moderation|rerank|realtime|vision-only|dall-e|sora)/i;
 
 /**
  * Fetch available chat models from the provider's /models endpoint for fallback.
  */
-export async function fetchAvailableModels({ providerId, apiKey, customBaseUrl, signal }) {
+export async function fetchAvailableModels({ providerId, apiKey, customBaseUrl, signal, timeoutMs = 10000 }) {
   const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
   const key = cleanApiKey(apiKey);
   const url = providerId === "custom" ? normalizeCustomModelsEndpoint(customBaseUrl) : cfg.modelsEndpoint;
@@ -320,8 +406,9 @@ export async function fetchAvailableModels({ providerId, apiKey, customBaseUrl, 
       }
     : { Authorization: `Bearer ${key}` };
 
+  const tc = createTimeoutController(signal, timeoutMs);
   try {
-    const resp = await fetch(url, { method: "GET", headers, signal });
+    const resp = await fetch(url, { method: "GET", headers, signal: tc.signal });
     if (!resp.ok) return [];
     const data = await resp.json();
     const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
@@ -330,6 +417,8 @@ export async function fetchAvailableModels({ providerId, apiKey, customBaseUrl, 
       .filter((id) => id && !NON_CHAT_MODEL_RE.test(id));
   } catch (_) {
     return [];
+  } finally {
+    tc.cleanup();
   }
 }
 
@@ -337,7 +426,6 @@ function pickFallbackModel(providerId, failedModel, remoteModels) {
   const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
   const failed = (failedModel || "").trim().toLowerCase();
 
-  // First prefer a known good model that is in remoteModels
   if (remoteModels.length) {
     for (const pref of cfg.fallbackModels || []) {
       if (pref.toLowerCase() === failed) continue;
@@ -345,7 +433,6 @@ function pickFallbackModel(providerId, failedModel, remoteModels) {
         return pref;
       }
     }
-    // Otherwise pick the first chat-looking model from remoteModels
     const preferredPrefix =
       providerId === "xai" ? /^grok-/i :
       providerId === "openai" ? /^gpt-/i :
@@ -356,20 +443,17 @@ function pickFallbackModel(providerId, failedModel, remoteModels) {
     if (any) return any;
   }
 
-  // Fallback to static list
   for (const pref of cfg.fallbackModels || []) {
     if (pref.toLowerCase() !== failed) return pref;
   }
   return null;
 }
 
-async function rawChatFetch({ cfg, endpoint, key, model, messages, systemPrompt, stream, maxTokens, signal }) {
-  const headers = buildHeaders(cfg, key);
-  let payload;
+function buildChatPayload({ cfg, model, messages, systemPrompt, stream, maxTokens, stripOptional = false }) {
   if (cfg.format === "anthropic") {
-    payload = {
+    return {
       model,
-      max_tokens: maxTokens || 512,
+      max_tokens: maxTokens || 2048,
       system: systemPrompt || "",
       stream: !!stream,
       messages: messages.map((m) => ({
@@ -377,37 +461,281 @@ async function rawChatFetch({ cfg, endpoint, key, model, messages, systemPrompt,
         content: m.content,
       })),
     };
-  } else {
-    payload = {
-      model,
-      stream: !!stream,
-      ...(maxTokens ? { max_tokens: maxTokens } : {}),
-      messages: [
-        ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-        ...messages.map((m) => ({
-          role: m.role === "assistant" ? "assistant" : "user",
-          content: m.content,
-        })),
-      ],
-    };
   }
 
+  const payload = {
+    model,
+    stream: !!stream,
+    messages: [
+      ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+      ...messages.map((m) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.content,
+      })),
+    ],
+  };
+
+  if (!stripOptional) {
+    const effort = getReasoningEffort(cfg.id, model);
+    if (effort) {
+      payload.reasoning_effort = effort;
+    }
+
+    if (cfg.id === "openai") {
+      // Modern OpenAI models require max_completion_tokens instead of max_tokens.
+      if (maxTokens) payload.max_completion_tokens = maxTokens;
+    } else if (cfg.id === "xai") {
+      // Omit max_tokens on xAI normal chat so reasoning models never starve content.
+      if (maxTokens && maxTokens >= 1024) {
+        payload.max_completion_tokens = maxTokens;
+      }
+    } else if (maxTokens) {
+      payload.max_tokens = maxTokens;
+    }
+  }
+
+  return payload;
+}
+
+async function rawChatFetch({
+  cfg,
+  endpoint,
+  key,
+  model,
+  messages,
+  systemPrompt,
+  stream,
+  maxTokens,
+  signal,
+  timeoutMs = DEFAULT_CHAT_TIMEOUT_MS,
+  stripOptional = false,
+}) {
+  const headers = buildHeaders(cfg, key);
+  const payload = buildChatPayload({ cfg, model, messages, systemPrompt, stream, maxTokens, stripOptional });
+  const tc = createTimeoutController(signal, timeoutMs);
+
   try {
-    return await fetch(endpoint, {
+    const resp = await fetch(endpoint, {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
-      signal,
+      signal: tc.signal,
     });
+    return { resp, tc };
   } catch (err) {
+    const timedOut = tc.isTimedOut();
+    tc.cleanup();
+    if (timedOut) {
+      throw new Error(`Превышено время ожидания ответа от ${cfg.label}. Проверьте интернет или VPN.`);
+    }
     if (err?.name === "AbortError") throw err;
     throw new Error(formatNetworkError(cfg.id));
   }
 }
 
+function extractTextFromJsonResponse(data, cfg) {
+  if (data?.error) {
+    const msg = typeof data.error === "string" ? data.error : data.error?.message || "";
+    throw new Error(msg ? `Ошибка ${cfg.label}: ${msg.slice(0, 140)}` : `Ошибка ${cfg.label}.`);
+  }
+  if (cfg.format === "anthropic") {
+    return (data.content || [])
+      .filter((b) => b.type === "text")
+      .map((b) => b.text)
+      .join("");
+  }
+  const choice = data.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("");
+  }
+  return "";
+}
+
+function processSseLine(rawLine, cfg) {
+  const line = rawLine.trim();
+  if (!line || !line.startsWith("data:")) return { delta: "", done: false };
+  const dataStr = line.slice(5).trim();
+  if (!dataStr || dataStr === "[DONE]") return { delta: "", done: dataStr === "[DONE]" };
+
+  let parsed;
+  try {
+    parsed = JSON.parse(dataStr);
+  } catch (_) {
+    return { delta: "", done: false };
+  }
+
+  if (parsed.error || parsed.type === "error") {
+    const rawMsg =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : parsed.error?.message || parsed.message || "";
+    throw new Error(
+      rawMsg
+        ? `Ошибка ${cfg.label}: ${rawMsg.slice(0, 140)}`
+        : `Ошибка потока ответа ${cfg.label}.`
+    );
+  }
+
+  let delta = "";
+  if (cfg.format === "anthropic") {
+    if (parsed.type === "content_block_delta" && parsed.delta?.type === "text_delta") {
+      delta = parsed.delta.text || "";
+    }
+  } else {
+    const c = parsed.choices?.[0]?.delta?.content;
+    if (typeof c === "string") delta = c;
+    else if (Array.isArray(c)) {
+      delta = c.map((part) => (typeof part === "string" ? part : part?.text || "")).join("");
+    }
+  }
+  return { delta, done: false };
+}
+
+async function executeChatAttempt({
+  cfg,
+  providerId,
+  endpoint,
+  key,
+  model,
+  customBaseUrl,
+  messages,
+  systemPrompt,
+  stream,
+  maxTokens,
+  signal,
+  timeoutMs,
+  onToken,
+  onModelFallback,
+}) {
+  let chosenModel = model;
+  let { resp, tc } = await rawChatFetch({
+    cfg,
+    endpoint,
+    key,
+    model: chosenModel,
+    messages,
+    systemPrompt,
+    stream,
+    maxTokens,
+    signal,
+    timeoutMs,
+  });
+
+  try {
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+
+      // Retry once without optional params (reasoning_effort / max_completion_tokens) if rejected
+      if (isUnsupportedParamError(resp.status, errText)) {
+        tc.cleanup();
+        ({ resp, tc } = await rawChatFetch({
+          cfg,
+          endpoint,
+          key,
+          model: chosenModel,
+          messages,
+          systemPrompt,
+          stream,
+          maxTokens,
+          signal,
+          timeoutMs,
+          stripOptional: true,
+        }));
+        if (!resp.ok) {
+          const errTextRetry = await resp.text().catch(() => "");
+          throw new Error(formatHttpError(resp.status, errTextRetry, cfg.id));
+        }
+      } else if (isModelUnavailableError(resp.status, errText)) {
+        tc.cleanup();
+        const remoteModels = await fetchAvailableModels({ providerId, apiKey: key, customBaseUrl, signal });
+        const fallback = pickFallbackModel(providerId, chosenModel, remoteModels);
+        if (!fallback) {
+          throw new Error(formatHttpError(resp.status, errText, cfg.id));
+        }
+        chosenModel = fallback;
+        onModelFallback?.(fallback);
+        ({ resp, tc } = await rawChatFetch({
+          cfg,
+          endpoint,
+          key,
+          model: chosenModel,
+          messages,
+          systemPrompt,
+          stream,
+          maxTokens,
+          signal,
+          timeoutMs,
+        }));
+        if (!resp.ok) {
+          const errText2 = await resp.text().catch(() => "");
+          throw new Error(formatHttpError(resp.status, errText2, cfg.id));
+        }
+      } else {
+        throw new Error(formatHttpError(resp.status, errText, cfg.id));
+      }
+    }
+
+    const contentType = (resp.headers.get("content-type") || "").toLowerCase();
+
+    if (!stream || !contentType.includes("text/event-stream") || !resp.body) {
+      const data = await resp.json();
+      const full = extractTextFromJsonResponse(data, cfg);
+      if (onToken && full) onToken(full, full);
+      return { text: full, model: chosenModel };
+    }
+
+    // Stream SSE chunks
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let fullText = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || "";
+
+      for (const rawLine of lines) {
+        const { delta } = processSseLine(rawLine, cfg);
+        if (delta) {
+          fullText += delta;
+          if (onToken) onToken(delta, fullText);
+        }
+      }
+    }
+
+    // Flush trailing SSE buffer if final line had no trailing newline
+    if (buffer.trim()) {
+      for (const rawLine of buffer.split(/\r?\n/)) {
+        const { delta } = processSseLine(rawLine, cfg);
+        if (delta) {
+          fullText += delta;
+          if (onToken) onToken(delta, fullText);
+        }
+      }
+    }
+
+    return { text: fullText, model: chosenModel };
+  } catch (err) {
+    if (tc.isTimedOut()) {
+      throw new Error(`Превышено время ожидания ответа от ${cfg.label}. Проверьте интернет или VPN.`);
+    }
+    throw err;
+  } finally {
+    tc.cleanup();
+  }
+}
+
 /**
  * Call the selected LLM provider with streaming (SSE), JSON fallback,
- * and automatic model fallback when the configured model is unavailable.
+ * empty-reply retry, timeout protection, and automatic model fallback.
  */
 export async function sendChatCompletion({
   providerId,
@@ -420,7 +748,8 @@ export async function sendChatCompletion({
   onModelFallback,
   signal,
   stream = true,
-  maxTokens = 512,
+  maxTokens = 2048,
+  timeoutMs = DEFAULT_CHAT_TIMEOUT_MS,
 }) {
   const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
   const key = cleanApiKey(apiKey);
@@ -428,117 +757,55 @@ export async function sendChatCompletion({
     throw new Error("Не указан API-ключ. Откройте настройки (⚙) и вставьте ключ.");
   }
 
-  let chosenModel = (model || cfg.defaultModel).trim();
+  const initialModel = (model || cfg.defaultModel).trim();
   const endpoint = providerId === "custom" ? normalizeCustomEndpoint(customBaseUrl) : cfg.endpoint;
   if (!endpoint) {
-    throw new Error("Укажите базовый URL для своего API в настройках.");
+    throw new Error("Укажите адрес API в настройках.");
   }
 
-  let resp = await rawChatFetch({
+  let res = await executeChatAttempt({
     cfg,
+    providerId,
     endpoint,
     key,
-    model: chosenModel,
+    model: initialModel,
+    customBaseUrl,
     messages,
     systemPrompt,
     stream,
     maxTokens,
     signal,
+    timeoutMs,
+    onToken,
+    onModelFallback,
   });
 
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => "");
-    if (isModelUnavailableError(resp.status, errText)) {
-      const remoteModels = await fetchAvailableModels({ providerId, apiKey: key, customBaseUrl, signal });
-      const fallback = pickFallbackModel(providerId, chosenModel, remoteModels);
-      if (fallback) {
-        chosenModel = fallback;
-        onModelFallback?.(fallback);
-        resp = await rawChatFetch({
-          cfg,
-          endpoint,
-          key,
-          model: chosenModel,
-          messages,
-          systemPrompt,
-          stream,
-          maxTokens,
-          signal,
-        });
-        if (!resp.ok) {
-          const errText2 = await resp.text().catch(() => "");
-          throw new Error(formatHttpError(resp.status, errText2, cfg.id));
-        }
-      } else {
-        throw new Error(formatHttpError(resp.status, errText, cfg.id));
-      }
-    } else {
-      throw new Error(formatHttpError(resp.status, errText, cfg.id));
+  // If streaming returned an empty reply (e.g. hidden reasoning or proxy quirk), retry once without streaming
+  if (!res.text || !res.text.trim()) {
+    if (stream) {
+      res = await executeChatAttempt({
+        cfg,
+        providerId,
+        endpoint,
+        key,
+        model: res.model || initialModel,
+        customBaseUrl,
+        messages,
+        systemPrompt,
+        stream: false,
+        maxTokens,
+        signal,
+        timeoutMs,
+        onToken,
+        onModelFallback,
+      });
+    }
+    if (!res.text || !res.text.trim()) {
+      throw new Error("Модель вернула пустой ответ. Попробуйте ещё раз или выберите другую модель в настройках.");
     }
   }
 
-  const contentType = (resp.headers.get("content-type") || "").toLowerCase();
-
-  // Non-streaming JSON fallback (also supports simple mocks or proxies)
-  if (!stream || !contentType.includes("text/event-stream") || !resp.body) {
-    const data = await resp.json();
-    let full = "";
-    if (cfg.format === "anthropic") {
-      full = (data.content || [])
-        .filter((b) => b.type === "text")
-        .map((b) => b.text)
-        .join("");
-    } else {
-      full = data.choices?.[0]?.message?.content || "";
-    }
-    if (full && onToken) onToken(full, full);
-    return { text: full, model: chosenModel };
-  }
-
-  // SSE streaming parser
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  let fullText = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() || "";
-
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line || !line.startsWith("data:")) continue;
-      const dataStr = line.slice(5).trim();
-      if (!dataStr || dataStr === "[DONE]") continue;
-
-      let parsed;
-      try {
-        parsed = JSON.parse(dataStr);
-      } catch (_) {
-        continue;
-      }
-
-      let delta = "";
-      if (cfg.format === "anthropic") {
-        if (parsed.type === "content_block_delta" && parsed.delta?.type === "text_delta") {
-          delta = parsed.delta.text || "";
-        }
-      } else {
-        delta = parsed.choices?.[0]?.delta?.content || "";
-      }
-
-      if (delta) {
-        fullText += delta;
-        if (onToken) onToken(delta, fullText);
-      }
-    }
-  }
-
-  return { text: fullText, model: chosenModel };
+  return res;
 }
 
 /**
@@ -558,7 +825,8 @@ export async function testConnection({ providerId, apiKey, model, customBaseUrl,
       messages: [{ role: "user", content: "Ответь одним словом: ок" }],
       systemPrompt: "Отвечай предельно кратко.",
       stream: false,
-      maxTokens: 16,
+      maxTokens: 128,
+      timeoutMs: DEFAULT_TEST_TIMEOUT_MS,
       signal,
       onModelFallback: (m) => {
         fellBackTo = m;

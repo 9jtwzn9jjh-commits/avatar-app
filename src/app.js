@@ -1,13 +1,13 @@
-import { AvatarController } from "./avatar.js?v=20261227b";
-import { VisemePlayer, buildVisemeTimeline } from "./visemes.js?v=20261227b";
+import { AvatarController } from "./avatar.js?v=20261227c";
+import { VisemePlayer, buildVisemeTimeline } from "./visemes.js?v=20261227c";
 import {
   EMOTION_LABELS_RU,
   buildSystemPrompt,
   inferRussianEmotion,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227b";
-import { SpeechManager, VoiceInputManager } from "./speech.js?v=20261227b";
+} from "./expressions.js?v=20261227c";
+import { SpeechManager, VoiceInputManager } from "./speech.js?v=20261227c";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -18,7 +18,7 @@ import {
   saveSettings,
   sendChatCompletion,
   testConnection,
-} from "./llm.js?v=20261227b";
+} from "./llm.js?v=20261227c";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/ict_head.glb";
@@ -183,6 +183,9 @@ function attachReplayButton(msgEl, rawReply) {
   btn.setAttribute("aria-label", "Озвучить ещё раз");
   btn.textContent = "🔊";
   btn.addEventListener("click", () => {
+    // Cancel any previous speech BEFORE unlocking so unlock is never aborted
+    speech.cancel();
+    visemePlayer?.stop();
     speech.unlock();
     if (speech.muted) {
       speech.setMuted(false);
@@ -205,7 +208,7 @@ function shouldUseProviderTts(overrideProviderId = null, overrideApiKey = null) 
 }
 
 /**
- * Speak text with provider neural female Russian TTS (when available) or browser SpeechSynthesis,
+ * Speak text with provider neural female Russian TTS (when available) or device voice,
  * driving live 3D visemes and facial expressions.
  */
 async function speakAndAnimate(
@@ -220,7 +223,8 @@ async function speakAndAnimate(
 ) {
   clearTimeout(idleResetTimer);
   const session = ++activeSpeakSession;
-  speech.cancel();
+  // Preserve any in-flight mobile unlock started by the current user gesture
+  speech.cancel({ preserveUnlock: true });
   visemePlayer?.stop();
 
   const parsed = parseEmotionReply(rawReply);
@@ -246,7 +250,7 @@ async function speakAndAnimate(
     return parsed;
   }
 
-  // 1. Try provider neural female Russian TTS (xAI / OpenAI) with real audio lip-sync
+  // 1. Try provider neural female Russian TTS (xAI / OpenAI) with pre-decoded audio lip-sync
   const activeProv = providerId || settings.provider;
   const activeKey = cleanApiKey(apiKey !== null ? apiKey : getActiveApiKey());
   if (shouldUseProviderTts(activeProv, activeKey)) {
@@ -276,14 +280,18 @@ async function speakAndAnimate(
     if (ttsRes.ok) {
       return parsed;
     }
-    // Restore pill before browser fallback
+
     els.emotionPill.textContent = EMOTION_LABELS_RU[parsed.primaryEmotion] || prevPill;
+
+    // Audio is cached in speech._audioCache: let the user tap 🔊 for instant playback
     if (ttsRes.reason === "autoplay_blocked") {
-      showToast("Браузер заблокировал звук — нажмите 🔊 на ответе, чтобы прослушать.", 4500);
+      showToast("Звук заблокирован браузером — нажмите 🔊 на сообщении, чтобы прослушать.", 4800);
+      scheduleIdleReturn(2600);
+      return parsed;
     }
   }
 
-  // 2. Browser SpeechSynthesis fallback (mobile-safe chunking + watchdogs)
+  // 2. Device SpeechSynthesis fallback (mobile-safe chunking + watchdogs)
   if (visemePlayer) {
     visemePlayer.start(cleanText, {
       rate: speech.rate,
@@ -320,7 +328,11 @@ async function handleUserMessage(text) {
   const trimmed = (text || "").trim();
   if (!trimmed || isBusy) return;
 
-  // Unlock mobile audio/speechSynthesis synchronously on user submit
+  // Cancel any ongoing speech BEFORE unlocking so the new message interrupts cleanly
+  // and unlock() is never aborted.
+  activeSpeakSession++;
+  speech.cancel();
+  visemePlayer?.stop();
   speech.unlock();
 
   els.chatInput.value = "";
@@ -334,8 +346,6 @@ async function handleUserMessage(text) {
 
   // Live API dialogue mode
   setBusyUI(true);
-  speech.cancel();
-  visemePlayer?.stop();
 
   setAvatarEmotion("thinking", 1.0, { speed: 6.5 });
   avatar?.glance({ yaw: 0.13, pitch: 0.04, duration: 0.42 });
@@ -401,7 +411,7 @@ async function handleUserMessage(text) {
     setBusyUI(false);
     currentAbortController = null;
     if (err?.name !== "AbortError") {
-      appendMessage("error", err?.message || "Произошла ошибка при запросе к API.");
+      appendMessage("error", err?.message || "Произошла ошибка при запросе.");
       setAvatarEmotion("apologetic", 0.9, { speed: 7.0 });
       scheduleIdleReturn(3000);
     } else {
@@ -456,7 +466,7 @@ function populateVoiceList(voices, selectedURI) {
   if (!voices.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "Системный голос по умолчанию (ru-RU)";
+    opt.textContent = "Русский голос по умолчанию";
     els.voiceSelect.appendChild(opt);
     return;
   }
@@ -473,7 +483,6 @@ function applyModalToSettings() {
   const rawKey = cleanApiKey(els.apiKeyInput.value);
   let provId = els.providerSelect.value;
 
-  // Auto-detect provider if user pasted a known prefix without changing dropdown
   const detected = detectProviderFromKey(rawKey);
   if (detected && provId !== "custom" && detected !== provId) {
     provId = detected;
@@ -514,6 +523,10 @@ function closeSettings() {
   if (testAbortController) {
     try { testAbortController.abort(); } catch (_) {}
     testAbortController = null;
+  }
+  // Always save changes (including a pasted API key) when closing settings
+  if (!els.modal.classList.contains("hidden")) {
+    applyModalToSettings();
   }
   els.modal.classList.add("hidden");
 }
@@ -564,17 +577,26 @@ els.chatInput.addEventListener("input", () => {
 });
 
 els.micBtn.addEventListener("click", () => {
-  speech.unlock();
+  // Never call speech.unlock() right before starting mic recognition — on iOS it can
+  // hijack the audio session and prevent SpeechRecognition from capturing audio.
+  if (!voiceInput.listening) {
+    activeSpeakSession++;
+    speech.cancel();
+    visemePlayer?.stop();
+  }
   voiceInput.toggle();
 });
 
 els.demoChips.addEventListener("click", (e) => {
   const btn = e.target.closest(".chip");
   if (!btn || isBusy) return;
-  speech.unlock();
   const key = btn.dataset.sample;
   const sample = DEMO_SAMPLES[key];
   if (!sample) return;
+  activeSpeakSession++;
+  speech.cancel();
+  visemePlayer?.stop();
+  speech.unlock();
   const parsed = parseEmotionReply(sample);
   appendMessage("assistant", parsed.cleanText, { rawForReplay: sample });
   speakAndAnimate(sample);
@@ -611,7 +633,7 @@ els.apiKeyInput.addEventListener("input", () => {
   if (detected && els.providerSelect.value !== "custom" && detected !== els.providerSelect.value) {
     els.providerSelect.value = detected;
     renderProviderFields(detected, { keepTypedKey: true });
-    els.detectedProviderHint.textContent = `Автоопределён провайдер: ${PROVIDERS[detected].label}`;
+    els.detectedProviderHint.textContent = `Определён провайдер: ${PROVIDERS[detected].label}`;
     els.detectedProviderHint.classList.remove("hidden");
   } else if (!cleaned) {
     els.detectedProviderHint.classList.add("hidden");
@@ -625,7 +647,6 @@ els.toggleKeyBtn.addEventListener("click", () => {
 });
 
 els.testConnBtn.addEventListener("click", async () => {
-  speech.unlock();
   const key = cleanApiKey(els.apiKeyInput.value);
   els.apiKeyInput.value = key;
   const provId = els.providerSelect.value;
@@ -656,7 +677,7 @@ els.testConnBtn.addEventListener("click", async () => {
   if (result.ok) {
     els.modelInput.value = result.model;
     applyModalToSettings();
-    const extra = result.fellBackTo ? ` (модель автоматически изменена на ${result.fellBackTo})` : "";
+    const extra = result.fellBackTo ? ` (модель переключена на ${result.fellBackTo})` : "";
     setConnStatus(
       "ok",
       `Подключение работает! Модель: ${result.model}, ответ за ${result.latencyMs} мс${extra}. Настройки сохранены.`
@@ -667,6 +688,9 @@ els.testConnBtn.addEventListener("click", async () => {
 });
 
 els.testVoiceBtn.addEventListener("click", () => {
+  activeSpeakSession++;
+  speech.cancel();
+  visemePlayer?.stop();
   speech.unlock();
   if (speech.muted) {
     speech.setMuted(false);
@@ -700,7 +724,11 @@ els.clearKeyBtn.addEventListener("click", () => {
 els.saveSettingsBtn.addEventListener("click", () => {
   speech.unlock();
   const provId = applyModalToSettings();
-  closeSettings();
+  els.modal.classList.add("hidden");
+  if (testAbortController) {
+    try { testAbortController.abort(); } catch (_) {}
+    testAbortController = null;
+  }
   showToast(
     isLiveApiMode()
       ? `Подключён ${PROVIDERS[provId].label} (${settings.models[provId]})`
@@ -762,12 +790,13 @@ async function initAvatar() {
     );
   } catch (err) {
     console.error("Avatar init failed:", err);
-    els.loadingText.textContent = "Не удалось загрузить 3D-модель. Проверьте WebGL в браузере.";
+    els.loadingText.textContent = "Не удалось загрузить 3D-модель. Проверьте поддержку 3D в браузере.";
   }
 }
 
 window.__avatarApp = {
   getAvatar: () => avatar,
+  getSpeech: () => speech,
   getDebugState: () => avatar?.getDebugState() || null,
   getSettings: () => ({ ...settings }),
   isLiveApiMode,

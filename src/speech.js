@@ -1,116 +1,157 @@
 /**
- * Unified mobile-safe Speech & Audio engine:
- * 1. Provider Neural Female Russian TTS (xAI /v1/tts, OpenAI /v1/audio/speech)
- *    with real-time Web Audio AnalyserNode lip-sync.
- * 2. Browser SpeechSynthesis (female ru-RU preferred) with iOS Safari & Android Chrome
- *    gesture unlock, late-loading voices polling, safe cancel(), Chrome stall watchdog,
- *    long-text chunking, and plain-Russian error reporting.
- * 3. Browser SpeechRecognition (ru-RU) for microphone input.
+ * Russian Speech Synthesis (provider neural TTS + browser SpeechSynthesis fallback)
+ * and Speech Recognition (mic input) with iOS Safari / Android Chrome hardening.
+ *
+ * Key iOS fixes:
+ * - Plays neural TTS audio directly from <audio> (NEVER via createMediaElementSource,
+ *   which goes silent on iOS when AudioContext is suspended/interrupted).
+ * - Computes lip-sync loudness envelope separately via decodeAudioData() and reads
+ *   it by audioEl.currentTime.
+ * - Sets navigator.audioSession.type = "playback" when supported so the iPhone silent
+ *   switch doesn't mute TTS.
+ * - Caches fetched neural audio so tapping Replay plays synchronously inside the tap
+ *   even if initial autoplay was blocked.
+ * - Never lets cancel() abort an in-flight audio/speechSynthesis unlock.
  */
 
-const FEMALE_RU_PATTERNS = [
-  /svetlana/i, /светлана/i,
-  /milena/i, /милена/i,
-  /katya/i, /катя/i,
-  /irina/i, /ирина/i,
-  /elena/i, /елена/i,
-  /tat[iy]ana/i, /татьяна/i,
-  /alena/i, /алёна/i, /алена/i,
-  /anna/i, /анна/i,
-  /dariya|daria/i, /дарья/i,
-  /maria/i, /мария/i,
-  /siri.*(female|1|3|4)/i,
-  /female|женск/i,
-  /google русский/i,
+const FEMALE_RU_HINTS = [
+  "milena", "katya", "alena", "irina", "svetlana", "elena", "anna", "maria",
+  "natalia", "tatyana", "olga", "darina", "oksana", "polina", "victoria",
+  "ekaterina", "daria", "alina", "ksenia", "yulia", "sofia", "vera", "lyudmila",
+  "милена", "катя", "алёна", "алена", "ирина", "светлана", "елена", "анна",
+  "мария", "наталья", "татьяна", "ольга", "дарина", "оксана", "полина", "виктория",
+  "екатерина", "дарья", "алина", "ксения", "юлия", "софия", "вера",
+  "google русский", "yandex", "siri", "female", "woman", "женск",
 ];
 
-const MALE_RU_PATTERNS = [
-  /yuri/i, /юрий/i,
-  /dmitry|dmitri/i, /дмитрий/i,
-  /pavel/i, /павел/i,
-  /maxim|maksim/i, /максим/i,
-  /aleksandr|alexander/i, /александр/i,
-  /artem|artyom/i, /артём|артем/i,
-  /ivan/i, /иван/i,
-  /boris/i, /борис/i,
-  /male|мужск/i,
+const MALE_HINTS = [
+  "yuri", "pavel", "dmitry", "dmitri", "maxim", "alex", "sergey", "ivan", "boris",
+  "nikolai", "andrey", "oleg", "anton", "roman", "victor", "mikhail", "vladimir",
+  "юрий", "павел", "дмитрий", "максим", "алекс", "сергей", "иван", "борис",
+  "николай", "андрей", "олег", "антон", "роман", "виктор", "михаил", "владимир",
+  "male", "man", "мужск",
 ];
 
-// Tiny valid 1-sample silent WAV for unlocking HTMLAudioElement on iOS Safari
+// Tiny valid silent PCM WAV for synchronous mobile <audio> unlock on user tap
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
+const TTS_TIMEOUT_MS = 25000;
+const ENVELOPE_FPS = 50;
+const MAX_AUDIO_CACHE = 20;
+
 export function scoreRussianFemaleVoice(voice) {
   const lang = (voice.lang || "").toLowerCase();
-  const name = voice.name || "";
-  let score = 0;
+  const name = (voice.name || "").toLowerCase();
+  const uri = (voice.voiceURI || "").toLowerCase();
+  const full = `${name} ${uri}`;
 
+  let score = 0;
   if (lang === "ru-ru" || lang === "ru_ru") score += 100;
-  else if (lang.startsWith("ru")) score += 85;
+  else if (lang.startsWith("ru")) score += 80;
   else return -100;
 
-  if (/natural|neural|enhanced|premium|online|siri/i.test(name)) score += 30;
-  if (/google русский/i.test(name)) score += 22;
+  if (FEMALE_RU_HINTS.some((h) => full.includes(h))) score += 60;
+  if (MALE_HINTS.some((h) => full.includes(h))) score -= 90;
+  if (full.includes("enhanced") || full.includes("premium") || full.includes("natural") || full.includes("neural") || full.includes("online")) {
+    score += 35;
+  }
+  if (full.includes("milena") || full.includes("милена")) score += 20;
+  if (full.includes("svetlana") || full.includes("светлана")) score += 25;
+  if (full.includes("google русский")) score += 15;
+  if (voice.localService === false) score += 10;
 
-  for (let i = 0; i < FEMALE_RU_PATTERNS.length; i++) {
-    if (FEMALE_RU_PATTERNS[i].test(name)) {
-      score += 40 - Math.min(20, i * 2);
-      break;
-    }
-  }
-  for (const pat of MALE_RU_PATTERNS) {
-    if (pat.test(name)) {
-      score -= 60;
-      break;
-    }
-  }
   return score;
 }
 
+function setAudioSessionType(type) {
+  try {
+    if (typeof navigator !== "undefined" && navigator.audioSession) {
+      navigator.audioSession.type = type;
+    }
+  } catch (_) {
+    // ignore unsupported browsers/modes
+  }
+}
+
 /**
- * Split long Russian text into mobile-safe chunks (~170 chars) on sentence/clause boundaries,
- * returning { text, charOffset } so boundary sync maps back to the full reply.
+ * Split long Russian text into <= maxLen chunks at sentence/clause boundaries
+ * to avoid Android Chrome and iOS Safari SpeechSynthesis silent cutoffs.
  */
-export function splitIntoSpeechChunks(text, maxLen = 175) {
+function splitIntoChunks(text, maxLen = 175) {
   const clean = (text || "").trim();
   if (!clean) return [];
   if (clean.length <= maxLen) return [{ text: clean, charOffset: 0 }];
 
   const chunks = [];
-  let pos = 0;
+  let offset = 0;
+  while (offset < clean.length) {
+    while (offset < clean.length && /\s/.test(clean[offset])) offset++;
+    if (offset >= clean.length) break;
 
-  while (pos < clean.length) {
-    // Skip leading whitespace
-    while (pos < clean.length && /\s/.test(clean[pos])) pos++;
-    if (pos >= clean.length) break;
-
-    if (clean.length - pos <= maxLen) {
-      chunks.push({ text: clean.slice(pos).trim(), charOffset: pos });
+    const remaining = clean.length - offset;
+    if (remaining <= maxLen) {
+      chunks.push({ text: clean.slice(offset).trim(), charOffset: offset });
       break;
     }
 
-    const slice = clean.slice(pos, pos + maxLen);
-    // Prefer sentence ending, then clause punctuation, then whitespace
+    const slice = clean.slice(offset, offset + maxLen);
     let cut = -1;
-    const sentMatch = slice.match(/^(.+[.!?…])(?:\s|$)/);
-    if (sentMatch && sentMatch[1].length >= 24) {
+    const sentMatch = slice.match(/^(.+[.!?…])\s+/);
+    if (sentMatch && sentMatch[1].length >= 40) {
       cut = sentMatch[1].length;
-    } else {
-      const clauseIdx = Math.max(slice.lastIndexOf(", "), slice.lastIndexOf("; "), slice.lastIndexOf(": "), slice.lastIndexOf(" — "));
-      if (clauseIdx >= 30) {
-        cut = clauseIdx + 1;
-      } else {
-        const spaceIdx = slice.lastIndexOf(" ");
-        cut = spaceIdx >= 20 ? spaceIdx : maxLen;
-      }
+    }
+    if (cut < 0) {
+      const clauseIdx = Math.max(slice.lastIndexOf(", "), slice.lastIndexOf("; "), slice.lastIndexOf(" — "));
+      if (clauseIdx >= 40) cut = clauseIdx + 1;
+    }
+    if (cut < 0) {
+      const spaceIdx = slice.lastIndexOf(" ");
+      cut = spaceIdx >= 30 ? spaceIdx : maxLen;
     }
 
-    const piece = clean.slice(pos, pos + cut).trim();
-    if (piece) chunks.push({ text: piece, charOffset: pos });
-    pos += cut;
+    const piece = clean.slice(offset, offset + cut).trim();
+    if (piece) chunks.push({ text: piece, charOffset: offset });
+    offset += cut;
+  }
+  return chunks;
+}
+
+/**
+ * Compute a compact normalized RMS loudness envelope [0..1] at ENVELOPE_FPS
+ * from decoded PCM AudioBuffer (completely separate from <audio> playback).
+ */
+function computeEnvelopeFromAudioBuffer(audioBuffer, fps = ENVELOPE_FPS) {
+  const sampleRate = audioBuffer.sampleRate || 24000;
+  const totalSamples = audioBuffer.length || 0;
+  if (!totalSamples) return null;
+
+  const hop = Math.max(1, Math.round(sampleRate / fps));
+  const numFrames = Math.ceil(totalSamples / hop);
+  const env = new Float32Array(numFrames);
+  const ch0 = audioBuffer.getChannelData(0);
+
+  let peak = 0;
+  for (let f = 0; f < numFrames; f++) {
+    const start = f * hop;
+    const end = Math.min(totalSamples, start + hop);
+    let sum = 0;
+    for (let i = start; i < end; i++) {
+      const s = ch0[i];
+      sum += s * s;
+    }
+    const rms = Math.sqrt(sum / Math.max(1, end - start));
+    env[f] = rms;
+    if (rms > peak) peak = rms;
   }
 
-  return chunks;
+  // Normalize relative to speech peak with gentle noise floor
+  const normScale = peak > 0.04 ? 1 / Math.max(0.14, peak * 0.85) : 5.2;
+  for (let f = 0; f < numFrames; f++) {
+    const v = Math.max(0, env[f] - 0.012) * normScale;
+    env[f] = Math.min(1, v);
+  }
+  return env;
 }
 
 export class SpeechManager {
@@ -124,18 +165,21 @@ export class SpeechManager {
     this._activeUtterances = [];
     this._speakToken = 0;
     this._unlocked = false;
+    this._unlockingAudio = false;
+    this._unlockingUtterance = false;
     this._chromeWatchdog = null;
     this._startWatchdog = null;
     this._pendingDelayTimer = null;
 
-    // Shared HTMLAudioElement + Web Audio Analyser for provider neural TTS
+    // Direct HTMLAudioElement playback (never routed through createMediaElementSource)
     this._audioEl = null;
-    this._audioCtx = null;
-    this._analyser = null;
-    this._audioData = null;
-    this._audioSource = null;
-    this._currentBlobUrl = null;
+    this._decodeCtx = null;
+    this._currentEnvelope = null;
+    this._currentEnvelopeFps = ENVELOPE_FPS;
     this._ttsAbort = null;
+
+    // LRU cache of fetched provider audio for instant Replay / autoplay-blocked recovery
+    this._audioCache = new Map();
 
     if (this.supported) {
       this._refreshVoices();
@@ -143,7 +187,6 @@ export class SpeechManager {
       if ("onvoiceschanged" in window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = () => this._refreshVoices();
       }
-      // Mobile Safari / Android WebView sometimes populate getVoices() lazily without firing voiceschanged
       for (const delay of [150, 500, 1500, 3500]) {
         setTimeout(() => this._refreshVoices(), delay);
       }
@@ -160,104 +203,115 @@ export class SpeechManager {
     return el;
   }
 
-  _ensureAudioContext() {
-    if (typeof window === "undefined") return null;
+  async _decodeEnvelope(arrayBuffer) {
+    if (typeof window === "undefined" || !arrayBuffer || arrayBuffer.byteLength < 64) return null;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
-    if (!this._audioCtx) {
-      this._audioCtx = new AudioCtx();
+    try {
+      if (!this._decodeCtx) {
+        this._decodeCtx = new AudioCtx();
+      }
+      const copy = arrayBuffer.slice(0);
+      const decoded = await new Promise((resolve, reject) => {
+        const res = this._decodeCtx.decodeAudioData(copy, resolve, reject);
+        if (res && typeof res.then === "function") {
+          res.then(resolve, reject);
+        }
+      });
+      return computeEnvelopeFromAudioBuffer(decoded, ENVELOPE_FPS);
+    } catch (_) {
+      return null;
     }
-    if (this._audioCtx.state === "suspended") {
-      this._audioCtx.resume().catch(() => {});
+  }
+
+  _cacheKey(providerId, voiceId, text) {
+    return `${providerId}:${voiceId}:${text}`;
+  }
+
+  _putCache(key, entry) {
+    if (this._audioCache.has(key)) {
+      const old = this._audioCache.get(key);
+      if (old?.blobUrl && old.blobUrl !== entry.blobUrl) {
+        try { URL.revokeObjectURL(old.blobUrl); } catch (_) {}
+      }
+      this._audioCache.delete(key);
     }
-    const el = this._ensureAudioElement();
-    if (el && !this._audioSource) {
-      try {
-        this._analyser = this._audioCtx.createAnalyser();
-        this._analyser.fftSize = 256;
-        this._analyser.smoothingTimeConstant = 0.55;
-        this._audioData = new Uint8Array(this._analyser.frequencyBinCount);
-        this._audioSource = this._audioCtx.createMediaElementSource(el);
-        this._audioSource.connect(this._analyser);
-        this._analyser.connect(this._audioCtx.destination);
-      } catch (_) {
-        this._analyser = null;
+    this._audioCache.set(key, entry);
+    while (this._audioCache.size > MAX_AUDIO_CACHE) {
+      const oldestKey = this._audioCache.keys().next().value;
+      const oldest = this._audioCache.get(oldestKey);
+      this._audioCache.delete(oldestKey);
+      if (oldest?.blobUrl && this._audioEl?.src !== oldest.blobUrl) {
+        try { URL.revokeObjectURL(oldest.blobUrl); } catch (_) {}
       }
     }
-    return this._audioCtx;
   }
 
   /**
-   * Real-time normalized RMS audio level [0..1] from playing neural TTS audio.
+   * Real-time normalized loudness level [0..1] for lip-sync, read from
+   * the pre-decoded RMS envelope by audioEl.currentTime (zero Web Audio routing).
    */
   getAudioLevel() {
-    if (!this._analyser || !this._audioData || !this._audioEl || this._audioEl.paused) {
-      return 0;
+    if (!this._currentEnvelope || !this._audioEl || this._audioEl.paused) {
+      return null;
     }
-    this._analyser.getByteTimeDomainData(this._audioData);
-    let sum = 0;
-    for (let i = 0; i < this._audioData.length; i++) {
-      const s = (this._audioData[i] - 128) / 128;
-      sum += s * s;
-    }
-    const rms = Math.sqrt(sum / this._audioData.length);
-    return Math.min(1, Math.max(0, (rms - 0.014) * 5.2));
+    const idx = Math.floor(Math.max(0, this._audioEl.currentTime || 0) * this._currentEnvelopeFps);
+    if (idx < 0 || idx >= this._currentEnvelope.length) return 0;
+    return this._currentEnvelope[idx];
   }
 
   /**
    * MUST be called synchronously inside a user tap/click/submit handler
-   * so iOS Safari and Android Chrome allow audio & speechSynthesis after async fetch().
+   * (AFTER any cancel() of prior speech) so iOS Safari and Android Chrome allow
+   * audio & speechSynthesis after async fetch().
    */
   unlock() {
-    // 1. Unlock Web Audio API
-    try {
-      const ctx = this._ensureAudioContext();
-      if (ctx) {
-        if (ctx.state === "suspended") ctx.resume().catch(() => {});
-        const buf = ctx.createBuffer(1, 1, 22050);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start(0);
-      }
-    } catch (_) {
-      // ignore
-    }
+    setAudioSessionType("playback");
 
-    // 2. Unlock persistent <audio> element once with silent WAV
+    // 1. Unlock persistent <audio> element once with silent WAV
     try {
       const el = this._ensureAudioElement();
       if (el && !this._unlocked && el.paused) {
+        this._unlockingAudio = true;
         el.src = SILENT_WAV_DATA_URI;
         el.volume = 0;
         const p = el.play();
         if (p && typeof p.then === "function") {
           p.then(() => {
-            if (el.src === SILENT_WAV_DATA_URI) el.pause();
+            this._unlockingAudio = false;
+            if (el.src === SILENT_WAV_DATA_URI) {
+              el.pause();
+            }
             el.volume = 1;
           }).catch(() => {
+            this._unlockingAudio = false;
             el.volume = 1;
           });
         } else {
+          this._unlockingAudio = false;
           el.volume = 1;
         }
       }
     } catch (_) {
-      // ignore
+      this._unlockingAudio = false;
     }
 
-    // 3. Unlock speechSynthesis on iOS Safari / Android Chrome
+    // 2. Unlock speechSynthesis on iOS Safari / Android Chrome
     if (this.supported) {
       try {
         window.speechSynthesis.resume();
         if (!this._unlocked && !window.speechSynthesis.speaking && !window.speechSynthesis.pending) {
+          this._unlockingUtterance = true;
           const silent = new SpeechSynthesisUtterance("");
           silent.lang = "ru-RU";
           silent.volume = 0;
+          silent.onend = () => { this._unlockingUtterance = false; };
+          silent.onerror = () => { this._unlockingUtterance = false; };
           window.speechSynthesis.speak(silent);
+          setTimeout(() => { this._unlockingUtterance = false; }, 600);
         }
       } catch (_) {
-        // ignore
+        this._unlockingUtterance = false;
       }
     }
 
@@ -283,10 +337,12 @@ export class SpeechManager {
 
     if (!this.selectedVoiceURI || !this.voices.some((v) => v.voiceURI === this.selectedVoiceURI)) {
       const best = this.pickBestFemaleRussianVoice();
-      if (best) this.selectedVoiceURI = best.voiceURI;
+      this.selectedVoiceURI = best ? best.voiceURI : "";
     }
 
-    for (const cb of this._onVoicesChangedCallbacks) cb(this.voices, this.selectedVoiceURI);
+    for (const cb of this._onVoicesChangedCallbacks) {
+      cb(this.voices, this.selectedVoiceURI);
+    }
   }
 
   onVoicesChanged(cb) {
@@ -332,9 +388,13 @@ export class SpeechManager {
     this._pendingDelayTimer = null;
   }
 
-  cancel() {
+  /**
+   * Cancel active TTS/audio playback without undoing an in-flight unlock().
+   */
+  cancel({ preserveUnlock = false } = {}) {
     this._speakToken++;
     this._clearTimers();
+    this._currentEnvelope = null;
 
     if (this._ttsAbort) {
       try { this._ttsAbort.abort(); } catch (_) {}
@@ -342,116 +402,53 @@ export class SpeechManager {
     }
 
     if (this._audioEl) {
-      try {
-        this._audioEl.onended = null;
-        this._audioEl.onerror = null;
-        this._audioEl.onplay = null;
-        this._audioEl.pause();
-        this._audioEl.removeAttribute("src");
-        this._audioEl.load();
-      } catch (_) {}
-    }
-
-    if (this._currentBlobUrl) {
-      try { URL.revokeObjectURL(this._currentBlobUrl); } catch (_) {}
-      this._currentBlobUrl = null;
+      const isUnlockAudio = this._unlockingAudio || this._audioEl.src === SILENT_WAV_DATA_URI;
+      if (!isUnlockAudio) {
+        try {
+          this._audioEl.onended = null;
+          this._audioEl.onerror = null;
+          this._audioEl.onplay = null;
+          this._audioEl.pause();
+          this._audioEl.currentTime = 0;
+        } catch (_) {}
+      }
     }
 
     if (this.supported) {
-      try {
-        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+      const hasRealUtterances = this._activeUtterances.length > 0;
+      const shouldCancelSynth =
+        hasRealUtterances ||
+        (!preserveUnlock && !this._unlockingUtterance && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+      if (shouldCancelSynth) {
+        try {
           window.speechSynthesis.cancel();
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
     this._activeUtterances = [];
   }
 
-  /**
-   * Fetch and play provider neural female Russian TTS (xAI /v1/tts or OpenAI /v1/audio/speech).
-   * Returns { ok: true, audioEl } once playback starts, or { ok: false, reason } to allow fallback.
-   */
-  async speakWithProviderTTS(
-    text,
-    { providerId, apiKey, xaiVoice = "ara", openaiVoice = "nova", onStart, onEnd, onError } = {}
-  ) {
-    const clean = (text || "").trim();
-    if (!clean || this.muted || !apiKey) return { ok: false, reason: "skipped" };
-    if (providerId !== "xai" && providerId !== "openai") return { ok: false, reason: "unsupported" };
-
-    const token = ++this._speakToken;
-    this._clearTimers();
-    const abortCtrl = new AbortController();
-    this._ttsAbort = abortCtrl;
-
-    let url = "";
-    let body = null;
-    if (providerId === "xai") {
-      url = "https://api.x.ai/v1/tts";
-      body = JSON.stringify({
-        text: clean,
-        voice_id: xaiVoice || "ara",
-        language: "ru",
-      });
-    } else if (providerId === "openai") {
-      url = "https://api.openai.com/v1/audio/speech";
-      body = JSON.stringify({
-        model: "tts-1",
-        voice: openaiVoice || "nova",
-        input: clean,
-        response_format: "mp3",
-      });
-    }
-
-    let resp;
-    try {
-      resp = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey.trim()}`,
-        },
-        body,
-        signal: abortCtrl.signal,
-      });
-    } catch (err) {
-      if (err?.name === "AbortError") return { ok: false, reason: "aborted" };
-      return { ok: false, reason: "network" };
-    }
-
-    if (token !== this._speakToken) return { ok: false, reason: "cancelled" };
-    if (!resp.ok) {
-      return { ok: false, reason: `http_${resp.status}` };
-    }
-
-    let blob;
-    try {
-      blob = await resp.blob();
-    } catch (_) {
-      return { ok: false, reason: "blob_error" };
-    }
-    if (token !== this._speakToken || !blob || blob.size < 64) {
-      return { ok: false, reason: "empty_audio" };
-    }
-
+  _playAudioEntry(entry, token, { onStart, onEnd, onError }) {
+    setAudioSessionType("playback");
     const el = this._ensureAudioElement();
-    this._ensureAudioContext();
-    if (this._currentBlobUrl) {
-      try { URL.revokeObjectURL(this._currentBlobUrl); } catch (_) {}
-    }
-    const blobUrl = URL.createObjectURL(blob);
-    this._currentBlobUrl = blobUrl;
+    this._unlockingAudio = false;
+    this._currentEnvelope = entry.envelope || null;
+    this._currentEnvelopeFps = entry.envelopeFps || ENVELOPE_FPS;
 
-    return await new Promise((resolve) => {
+    return new Promise((resolve) => {
       let settled = false;
       let finished = false;
       const done = () => {
         if (finished) return;
         finished = true;
-        if (token === this._speakToken) onEnd?.();
+        if (token === this._speakToken) {
+          this._currentEnvelope = null;
+          onEnd?.();
+        }
       };
 
       el.onplay = () => {
+        if (token !== this._speakToken) return;
         if (!settled) {
           settled = true;
           onStart?.(el);
@@ -462,8 +459,10 @@ export class SpeechManager {
         done();
       };
       el.onerror = () => {
+        if (token !== this._speakToken) return;
         if (!settled) {
           settled = true;
+          this._currentEnvelope = null;
           resolve({ ok: false, reason: "audio_decode_error" });
         } else {
           onError?.("Ошибка воспроизведения аудио.");
@@ -472,11 +471,20 @@ export class SpeechManager {
       };
 
       el.volume = 1;
-      el.src = blobUrl;
+      el.src = entry.blobUrl;
+      el.currentTime = 0;
       const playPromise = el.play();
       if (playPromise && typeof playPromise.then === "function") {
         playPromise
           .then(() => {
+            if (token !== this._speakToken) {
+              try { el.pause(); } catch (_) {}
+              if (!settled) {
+                settled = true;
+                resolve({ ok: false, reason: "cancelled" });
+              }
+              return;
+            }
             if (!settled) {
               settled = true;
               onStart?.(el);
@@ -486,91 +494,202 @@ export class SpeechManager {
           .catch((err) => {
             if (!settled) {
               settled = true;
-              resolve({ ok: false, reason: err?.name === "NotAllowedError" ? "autoplay_blocked" : "play_failed" });
+              this._currentEnvelope = null;
+              resolve({
+                ok: false,
+                reason: err?.name === "NotAllowedError" ? "autoplay_blocked" : "play_failed",
+              });
             }
           });
       }
     });
   }
 
+  async _fetchTtsAudio({ providerId, apiKey, voiceId, text, signal }) {
+    const cleanKey = apiKey.trim();
+    if (providerId === "xai") {
+      return await fetch("https://api.x.ai/v1/tts", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cleanKey}`,
+        },
+        body: JSON.stringify({
+          text,
+          voice_id: voiceId || "ara",
+          language: "ru",
+        }),
+        signal,
+      });
+    }
+
+    if (providerId === "openai") {
+      const doOpenAiTts = (ttsModel) =>
+        fetch("https://api.openai.com/v1/audio/speech", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cleanKey}`,
+          },
+          body: JSON.stringify({
+            model: ttsModel,
+            voice: voiceId || "nova",
+            input: text,
+            response_format: "mp3",
+          }),
+          signal,
+        });
+
+      // gpt-4o-mini-tts supports all listed voices (nova, shimmer, coral, sage) with higher quality
+      let resp = await doOpenAiTts("gpt-4o-mini-tts");
+      if (!resp.ok && (resp.status === 404 || resp.status === 400)) {
+        resp = await doOpenAiTts("tts-1");
+      }
+      return resp;
+    }
+
+    return null;
+  }
+
+  /**
+   * Fetch (or reuse cached) provider neural female Russian TTS (xAI /v1/tts or OpenAI /v1/audio/speech)
+   * and play directly through <audio> with pre-decoded loudness envelope for lip-sync.
+   */
+  async speakWithProviderTTS(
+    text,
+    { providerId, apiKey, xaiVoice = "ara", openaiVoice = "nova", onStart, onEnd, onError } = {}
+  ) {
+    const clean = (text || "").trim();
+    if (!clean || this.muted || !apiKey) return { ok: false, reason: "skipped" };
+    if (providerId !== "xai" && providerId !== "openai") return { ok: false, reason: "unsupported" };
+
+    const voiceId = providerId === "xai" ? (xaiVoice || "ara") : (openaiVoice || "nova");
+    const cacheKey = this._cacheKey(providerId, voiceId, clean);
+    const token = ++this._speakToken;
+    this._clearTimers();
+
+    // Instant replay path: if audio is already cached, call play() synchronously inside the tap!
+    if (this._audioCache.has(cacheKey)) {
+      const cached = this._audioCache.get(cacheKey);
+      return await this._playAudioEntry(cached, token, { onStart, onEnd, onError });
+    }
+
+    const abortCtrl = new AbortController();
+    this._ttsAbort = abortCtrl;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      abortCtrl.abort();
+    }, TTS_TIMEOUT_MS);
+
+    let resp;
+    try {
+      resp = await this._fetchTtsAudio({
+        providerId,
+        apiKey,
+        voiceId,
+        text: clean,
+        signal: abortCtrl.signal,
+      });
+    } catch (err) {
+      clearTimeout(timeoutId);
+      if (timedOut) return { ok: false, reason: "timeout" };
+      if (err?.name === "AbortError") return { ok: false, reason: "aborted" };
+      return { ok: false, reason: "network" };
+    }
+    clearTimeout(timeoutId);
+
+    if (token !== this._speakToken) return { ok: false, reason: "cancelled" };
+    if (!resp || !resp.ok) {
+      return { ok: false, reason: resp ? `http_${resp.status}` : "unsupported" };
+    }
+
+    let arrayBuffer;
+    try {
+      arrayBuffer = await resp.arrayBuffer();
+    } catch (_) {
+      return { ok: false, reason: "blob_error" };
+    }
+    if (token !== this._speakToken || !arrayBuffer || arrayBuffer.byteLength < 64) {
+      return { ok: false, reason: "empty_audio" };
+    }
+
+    const mimeType = resp.headers.get("content-type") || "audio/mpeg";
+    const blob = new Blob([arrayBuffer], { type: mimeType });
+    const blobUrl = URL.createObjectURL(blob);
+
+    // Decode loudness envelope separately without routing <audio> through AudioContext
+    const envelope = await this._decodeEnvelope(arrayBuffer);
+    if (token !== this._speakToken) {
+      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+      return { ok: false, reason: "cancelled" };
+    }
+
+    const entry = { blobUrl, envelope, envelopeFps: ENVELOPE_FPS };
+    this._putCache(cacheKey, entry);
+
+    return await this._playAudioEntry(entry, token, { onStart, onEnd, onError });
+  }
+
   /**
    * Speak Russian text via browser SpeechSynthesis with chunking, safe cancel,
    * Chrome stall watchdog, and mobile startup watchdog.
-   * Returns { started: boolean, warning?: string }.
    */
   speakBrowser(text, { onStart, onBoundary, onEnd, onError } = {}) {
     const clean = (text || "").trim();
-    if (!clean || this.muted) return { started: false };
-    if (!this.supported) {
-      return {
-        started: false,
-        warning: "В этом браузере нет встроенного синтеза речи (SpeechSynthesis). Используйте Safari или Chrome.",
-      };
+    if (!clean) return { started: false };
+
+    if (this.muted || !this.supported) {
+      return { started: false };
     }
 
-    this._refreshVoices();
-    const wasSpeaking = window.speechSynthesis.speaking || window.speechSynthesis.pending;
-    this.cancel();
-    const token = this._speakToken;
+    setAudioSessionType("playback");
+    const token = ++this._speakToken;
+    this._clearTimers();
 
-    const voice = this.getSelectedVoice();
-    const chunks = splitIntoSpeechChunks(clean, 175);
+    const wasBusy =
+      this._activeUtterances.length > 0 ||
+      (!this._unlockingUtterance && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+
+    if (wasBusy) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+
+    const chunks = splitIntoChunks(clean, 175);
     if (!chunks.length) return { started: false };
 
-    let warning = "";
-    if (this.voices.length > 0 && !this.hasRussianVoice()) {
-      warning = "На телефоне не найден русский системный голос — озвучка может звучать с акцентом или молчать.";
-    }
+    const voice = this.getSelectedVoice();
+    const warning = !this.hasRussianVoice() && this.voices.length > 0
+      ? "На устройстве не найден русский голос — используется голос по умолчанию."
+      : undefined;
 
-    const startQueue = () => {
-      if (token !== this._speakToken || this.muted) return;
+    let startedAny = false;
+    let completedChunks = 0;
+    let finishedAll = false;
+
+    const finishAll = () => {
+      if (finishedAll) return;
+      finishedAll = true;
+      this._clearTimers();
+      this._activeUtterances = [];
+      if (token === this._speakToken) {
+        onEnd?.();
+      }
+    };
+
+    const enqueueAll = () => {
+      if (token !== this._speakToken) return;
       try {
         window.speechSynthesis.resume();
       } catch (_) {}
 
-      let startedAny = false;
-      let finished = false;
-      let completedChunks = 0;
-
-      const finishAll = () => {
-        if (finished) return;
-        finished = true;
-        this._clearTimers();
-        this._activeUtterances = [];
-        if (token === this._speakToken) onEnd?.();
-      };
-
-      // Watchdog: if mobile Safari/Chrome silently dropped speechSynthesis.speak()
-      this._startWatchdog = setTimeout(() => {
-        if (token !== this._speakToken || startedAny || finished) return;
-        if (!window.speechSynthesis.speaking) {
-          onError?.(
-            "Браузер не запустил озвучку (ограничение автовоспроизведения на телефоне или нет голоса). Нажмите значок 🔊 на сообщении."
-          );
-          finishAll();
-        }
-      }, 2600);
-
-      // Chrome long-utterance pause bug workaround
-      this._chromeWatchdog = setInterval(() => {
-        if (token !== this._speakToken || finished) {
-          clearInterval(this._chromeWatchdog);
-          return;
-        }
-        try {
-          if (window.speechSynthesis.paused) {
-            window.speechSynthesis.resume();
-          }
-        } catch (_) {}
-      }, 3500);
-
       const utterances = chunks.map((chunk) => {
         const utt = new SpeechSynthesisUtterance(chunk.text);
-        utt.lang = voice?.lang && voice.lang.toLowerCase().startsWith("ru") ? voice.lang : "ru-RU";
-        if (voice && voice.lang.toLowerCase().startsWith("ru")) {
+        utt.lang = "ru-RU";
+        if (voice && (voice.lang || "").toLowerCase().startsWith("ru")) {
           try { utt.voice = voice; } catch (_) {}
-        } else if (voice && !this.hasRussianVoice()) {
-          // Leave voice unset so OS picks default ru-RU if available
         }
         utt.rate = this.rate;
         utt.pitch = 1.0;
@@ -604,11 +723,11 @@ export class SpeechManager {
           if (token !== this._speakToken) return;
           const errCode = ev?.error || "";
           if (errCode === "canceled" || errCode === "interrupted") return;
-          let msg = "Ошибка озвучки в браузере. Нажмите 🔊 на сообщении, чтобы повторить.";
+          let msg = "Не удалось озвучить ответ. Нажмите 🔊 на сообщении, чтобы повторить.";
           if (errCode === "not-allowed") {
-            msg = "Браузер заблокировал автозапуск звука. Нажмите 🔊 на сообщении аватара.";
+            msg = "Браузер заблокировал звук — нажмите 🔊 на сообщении.";
           } else if (errCode === "language-unavailable" || errCode === "voice-unavailable") {
-            msg = "Русский голос не установлен на устройстве. Выберите другой голос в настройках или используйте голос провайдера.";
+            msg = "Русский голос не установлен на устройстве. Выберите голос ИИ в настройках.";
           }
           onError?.(msg);
           finishAll();
@@ -618,22 +737,39 @@ export class SpeechManager {
       });
 
       this._activeUtterances = utterances;
+
       for (const utt of utterances) {
         try {
           window.speechSynthesis.speak(utt);
         } catch (_) {
-          onError?.("Не удалось запустить озвучку в браузере.");
+          onError?.("Не удалось запустить озвучку. Нажмите 🔊 на сообщении.");
           finishAll();
-          break;
+          return;
         }
       }
+
+      this._chromeWatchdog = setInterval(() => {
+        if (token !== this._speakToken) {
+          clearInterval(this._chromeWatchdog);
+          return;
+        }
+        if (window.speechSynthesis.paused) {
+          try { window.speechSynthesis.resume(); } catch (_) {}
+        }
+      }, 3000);
+
+      this._startWatchdog = setTimeout(() => {
+        if (token !== this._speakToken || startedAny || finishedAll) return;
+        if (!window.speechSynthesis.speaking) {
+          onError?.("Звук заблокирован браузером — нажмите 🔊 на сообщении, чтобы прослушать.");
+        }
+      }, 2400);
     };
 
-    // Delay slightly after cancel() to prevent iOS Safari / Android Chrome from dropping the new utterance
-    if (wasSpeaking) {
-      this._pendingDelayTimer = setTimeout(startQueue, 60);
+    if (wasBusy) {
+      this._pendingDelayTimer = setTimeout(enqueueAll, 70);
     } else {
-      startQueue();
+      enqueueAll();
     }
 
     return { started: true, warning };
@@ -642,13 +778,11 @@ export class SpeechManager {
 
 export class VoiceInputManager {
   constructor({ onInterim, onResult, onStateChange, onError } = {}) {
-    const SR = typeof window !== "undefined"
-      ? (window.SpeechRecognition || window.webkitSpeechRecognition)
-      : null;
-    this.supported = !!SR;
-    this._SR = SR;
-    this._recognition = null;
+    const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    this.SR = SR || null;
+    this.supported = Boolean(this.SR);
     this.listening = false;
+    this._recognition = null;
     this.onInterim = onInterim;
     this.onResult = onResult;
     this.onStateChange = onStateChange;
@@ -665,14 +799,15 @@ export class VoiceInputManager {
 
   start() {
     if (!this.supported) {
-      this.onError?.(
-        "Голосовой ввод не поддерживается в этом браузере. Используйте Chrome или Safari по HTTPS, либо напишите текст."
-      );
+      this.onError?.("Голосовой ввод не поддерживается этим браузером. Введите текст вручную.");
       return false;
     }
+    if (this.listening) return true;
 
     try {
-      const rec = new this._SR();
+      // Allow iOS microphone capture cleanly without playback-only audioSession conflict
+      setAudioSessionType("play-and-record");
+      const rec = new this.SR();
       rec.lang = "ru-RU";
       rec.interimResults = true;
       rec.continuous = false;
@@ -713,6 +848,7 @@ export class VoiceInputManager {
       rec.onend = () => {
         this.listening = false;
         this._recognition = null;
+        setAudioSessionType("playback");
         this.onStateChange?.(false);
       };
 
@@ -720,6 +856,7 @@ export class VoiceInputManager {
       rec.start();
       return true;
     } catch (_) {
+      setAudioSessionType("playback");
       this.onError?.("Не удалось запустить микрофон. Проверьте разрешения браузера.");
       return false;
     }
@@ -732,6 +869,7 @@ export class VoiceInputManager {
       } catch (_) {}
     }
     this.listening = false;
+    setAudioSessionType("playback");
     this.onStateChange?.(false);
   }
 }
