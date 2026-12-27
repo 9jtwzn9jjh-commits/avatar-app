@@ -18,9 +18,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261228e";
+} from "./behavior_director.js?v=20261228f";
 
-const ASSET_VERSION = "20261228e";
+const ASSET_VERSION = "20261228f";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -195,7 +195,7 @@ export class AvatarController {
     this._packs = {};
     this._neutralImg = null;
     this._torsoImg = null;
-    this._cache = new FrameCache(24);
+    this._cache = new FrameCache(56);
     this._lastDrawnFrame = null;
 
     // Live loop & timing (24 fps)
@@ -215,7 +215,7 @@ export class AvatarController {
     // Idle specials: thoughtful waiting & occasional brief glance aside + idle portals
     this._idleSpecial = null;     // { kind: "thinking"|"glance", phase?: "in"|"hold"|"out", idx: number, dir?: 1|-1 }
     this._idlePortalCooldown = 96;
-    this._idleGlanceCooldown = 140;
+    this._idleGlanceCooldown = 180;
 
     // Smooth multi-step full-frame emotion transitions (0.33–0.42s @ 24fps)
     this._curEmotion = "calm";
@@ -493,7 +493,7 @@ export class AvatarController {
       ? this._spkIdx
       : (this.manifest.speaking.idleToSpk?.[this._idleIdx]?.[0] ?? 0);
 
-    const path = this._planViterbiPath(envF, startSpkIdx, this._targetEmotion === "happy");
+    const path = this._planViterbiPath(envF, startSpkIdx, this._targetEmotion);
     this._speechPlan = {
       path,
       fps,
@@ -526,7 +526,9 @@ export class AvatarController {
   /**
    * 24fps Viterbi DP planner calibrated for natural moderate conversational speech.
    */
-  _planViterbiPath(envF, startIdx, allowBroadSmile) {
+  _planViterbiPath(envF, startIdx, emotion = "calm") {
+    const allowBroadSmile = emotion === "happy";
+    const isIrony = emotion === "irony";
     const spk = this.manifest.speaking;
     const N = spk.count;
     const T = envF.length;
@@ -561,8 +563,10 @@ export class AvatarController {
       curDp.fill(INF);
       const e = envF[t];
       const isSilent = e < 0.065;
-      // Calibrated moderate conversational jaw target (0.04..0.27, never forcing wide grins)
-      const targetJaw = isSilent ? 0.0 : (0.04 + 0.23 * Math.pow(e, 0.85));
+      // Calibrated moderate conversational jaw target (irony biased toward tighter, knowing mouth openings)
+      const targetJaw = isSilent
+        ? 0.0
+        : (isIrony ? (0.025 + 0.14 * Math.pow(e, 0.85)) : (0.04 + 0.23 * Math.pow(e, 0.85)));
       const rowOff = t * N;
 
       // 1) Contiguous 24fps forward step within same segment: i -> i+1 (cost 0.0)
@@ -610,8 +614,11 @@ export class AvatarController {
         } else {
           if (jaws[j] < 0.03 && e > 0.25) emis += 1.6 * e;
         }
-        // Keep calm/empathy/thinking/surprise unsmiling
-        if (!allowBroadSmile && smiles[j] > 0.72) {
+        // Keep calm/empathy/thinking/surprise unsmiling, and bias irony away from wide open / smiley frames
+        if (isIrony) {
+          if (jaws[j] > 0.16) emis += (jaws[j] - 0.16) * 9.0;
+          if (smiles[j] > 0.55) emis += (smiles[j] - 0.55) * 6.5;
+        } else if (!allowBroadSmile && smiles[j] > 0.72) {
           emis += (smiles[j] - 0.72) * 5.0;
         }
         if (blinks[j] > 0.30) emis += 1.5;
@@ -626,8 +633,10 @@ export class AvatarController {
     // Backtrack from best closed-mouth, open-eyed end frame
     let bestLast = 0;
     let bestScore = INF;
+    const s2i = spk.spkToIdle;
     for (let j = 0; j < N; j++) {
-      const s = prevDp[j] + (jaws[j] < 0.03 ? 0 : 2.2) + (blinks[j] < 0.2 ? 0 : 5.0);
+      const idleL1 = s2i?.[j]?.[1] ?? 4.0;
+      const s = prevDp[j] + (jaws[j] < 0.03 ? 0 : 2.2) + (blinks[j] < 0.2 ? 0 : 5.0) + idleL1 * 0.22;
       if (s < bestScore) {
         bestScore = s;
         bestLast = j;
@@ -660,42 +669,76 @@ export class AvatarController {
     this._emoTrans = [];
     this._activeEmoStep = null;
 
-    // Pick a closed-mouth speaking frame near current _spkIdx so exit never freezes mid-open
+    // Pick a closed-mouth speaking frame near current _spkIdx (preferring closer pose match to idle)
     const jaws = this.manifest?.speaking?.jaw || [];
+    const s2i = this.manifest?.speaking?.spkToIdle || [];
     let exitSpk = this._spkIdx;
     if ((jaws[exitSpk] || 0) >= 0.04) {
-      let bestDist = 1e9;
+      let bestScore = 1e9;
       for (let j = 0; j < jaws.length; j++) {
         if (jaws[j] < 0.03) {
-          const d = Math.abs(j - this._spkIdx);
-          if (d < bestDist) {
-            bestDist = d;
+          const dist = Math.abs(j - this._spkIdx);
+          const l1 = s2i[j]?.[1] ?? 4.0;
+          const sc = dist * 0.65 + l1 * 1.4;
+          if (sc < bestScore) {
+            bestScore = sc;
             exitSpk = j;
           }
         }
       }
     }
 
-    // Build smooth 0.33s (8-frame @ 24fps) return-to-idle easing queue
+    const idleCount = this._packs.idle?.count || 240;
+    const targetIdleStart = s2i[exitSpk] ? s2i[exitSpk][0] : this._idleIdx;
+
+    // Smooth return-to-idle: ease emotion down to calm, then 4-frame advancing blend into living idle
     const q = [];
     const emo = this._curEmotion;
     if (emo !== "calm" && this._packs.trans67 && this._packs.trans33) {
-      for (let k = 0; k < 3; k++) q.push({ pack: "trans67", emo, spkIdx: exitSpk });
-      for (let k = 0; k < 3; k++) q.push({ pack: "trans33", emo, spkIdx: exitSpk });
-      for (let k = 0; k < 2; k++) q.push({ pack: "calm", spkIdx: exitSpk });
+      q.push({ pack: "trans67", emo, spkIdx: exitSpk });
+      q.push({ pack: "trans67", emo, spkIdx: exitSpk });
+      q.push({ pack: "trans33", emo, spkIdx: exitSpk });
+      q.push({ pack: "trans33", emo, spkIdx: exitSpk });
+      q.push({ pack: "calm", spkIdx: exitSpk });
+    }
+    const exitL1 = s2i[exitSpk]?.[1] ?? 5.0;
+    let idleAdvance = 0;
+    if (exitL1 < 1.5) {
+      // Exact pose match (Seg 0 -> idle[0], L1 ~0.8): 2-frame seamless handoff with zero ghosting
+      for (const a of [0.35, 0.72]) {
+        const iIdx = (targetIdleStart + idleAdvance) % idleCount;
+        q.push({ pack: "calm", spkIdx: exitSpk, blendIdleIdx: iIdx, blendAlpha: a });
+        idleAdvance++;
+      }
     } else {
-      q.push({ pack: "calm", spkIdx: exitSpk });
-      q.push({ pack: "calm", spkIdx: exitSpk });
+      // Avoid alpha-blending across slightly different brow/head poses; settle briefly on calm then enter living idle cleanly
+      if (emo === "calm") {
+        q.push({ pack: "calm", spkIdx: exitSpk });
+        q.push({ pack: "calm", spkIdx: exitSpk });
+      } else {
+        q.push({ pack: "calm", spkIdx: exitSpk });
+      }
+    }
+
+    // Immediately preload all exit frames + upcoming idle frames (zero cache misses on handoff!)
+    if (this._packs.calm) this._cache.preload(`calm:${exitSpk}`, this._packs.calm, exitSpk);
+    if (emo !== "calm") {
+      const ti = this._transIdxFor(emo, exitSpk);
+      if (ti >= 0) {
+        if (this._packs.trans67) this._cache.preload(`trans67:${ti}`, this._packs.trans67, ti);
+        if (this._packs.trans33) this._cache.preload(`trans33:${ti}`, this._packs.trans33, ti);
+      }
+    }
+    if (this._packs.idle) {
+      for (let k = 0; k < 8; k++) {
+        const fi = (targetIdleStart + k) % idleCount;
+        this._cache.preload(`idle:${fi}`, this._packs.idle, fi);
+      }
     }
 
     this._exitToIdleQueue = q;
     this._curEmotion = "calm";
-
-    // Target pose-matched OPEN-EYED idle frame once exit queue finishes
-    if (this.manifest?.speaking?.spkToIdle) {
-      const exit = this.manifest.speaking.spkToIdle[exitSpk];
-      if (exit) this._idleIdx = exit[0];
-    }
+    this._idleIdx = (targetIdleStart + idleAdvance) % idleCount;
     this._mode = "idle";
   }
 
@@ -736,24 +779,51 @@ export class AvatarController {
     const q = [];
 
     if (fromEmo === "calm" && nextEmo !== "calm") {
-      // calm -> B: 4f @ 33% + 4f @ 67% = 8 frames (0.33s)
-      for (let k = 0; k < 4; k++) q.push({ pack: "trans33", emo: nextEmo });
-      for (let k = 0; k < 4; k++) q.push({ pack: "trans67", emo: nextEmo, finalizeEmo: k === 3 ? nextEmo : undefined });
+      // calm -> B: 3f @ 33% + 3f @ 67% = 6 frames (0.25s)
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans33", emo: nextEmo });
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans67", emo: nextEmo, finalizeEmo: k === 2 ? nextEmo : undefined });
     } else if (fromEmo !== "calm" && nextEmo === "calm") {
-      // A -> calm: 4f @ 67% + 4f @ 33% = 8 frames (0.33s)
-      for (let k = 0; k < 4; k++) q.push({ pack: "trans67", emo: fromEmo });
-      for (let k = 0; k < 4; k++) q.push({ pack: "trans33", emo: fromEmo, finalizeEmo: k === 3 ? "calm" : undefined });
+      // A -> calm: 3f @ 67% + 3f @ 33% = 6 frames (0.25s)
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans67", emo: fromEmo });
+      for (let k = 0; k < 3; k++) q.push({ pack: "trans33", emo: fromEmo, finalizeEmo: k === 2 ? "calm" : undefined });
     } else if (fromEmo !== nextEmo) {
-      // A -> B: 2f A@67% + 2f A@33% + 2f calm + 2f B@33% + 2f B@67% = 10 frames (0.42s)
+      // A -> B: direct 8-frame (0.33s) transition with NO dip through calm
       for (let k = 0; k < 2; k++) q.push({ pack: "trans67", emo: fromEmo });
       for (let k = 0; k < 2; k++) q.push({ pack: "trans33", emo: fromEmo });
-      for (let k = 0; k < 2; k++) q.push({ pack: "calm" });
       for (let k = 0; k < 2; k++) q.push({ pack: "trans33", emo: nextEmo });
       for (let k = 0; k < 2; k++) q.push({ pack: "trans67", emo: nextEmo, finalizeEmo: k === 1 ? nextEmo : undefined });
     }
 
     if (q.length && this._packs.trans33 && this._packs.trans67) {
       this._emoTrans = q;
+      // Immediately preload upcoming transition + target emotion frames to prevent tick-0 cache misses
+      const plan = this._speechPlan;
+      let basePlanIdx = 0;
+      if (plan && plan.path.length > 0) {
+        const aEl = plan.audioEl;
+        const curT = (aEl && Number.isFinite(aEl.currentTime) && aEl.currentTime > 0)
+          ? (aEl.currentTime - plan.winStart)
+          : ((performance.now() - plan.startPerfMs) / 1000);
+        basePlanIdx = clamp(Math.round((curT + 0.070) * plan.fps), 0, plan.path.length - 1);
+      }
+      const nSpk = this.manifest?.speaking?.count || 68;
+      const nextPack = this._packs[nextEmo] || this._packs.calm;
+      const nextPackName = this._packs[nextEmo] ? nextEmo : "calm";
+      for (let a = 0; a < Math.min(8, q.length + 2); a++) {
+        const fi = (plan && plan.path.length > 0)
+          ? plan.path[Math.min(plan.path.length - 1, basePlanIdx + a)]
+          : ((this._spkIdx + a) % nSpk);
+        if (nextPack) this._cache.preload(`${nextPackName}:${fi}`, nextPack, fi);
+        if (a < q.length) {
+          const st = q[a];
+          if (st.pack === "calm") {
+            this._cache.preload(`calm:${fi}`, this._packs.calm, fi);
+          } else {
+            const ti = this._transIdxFor(st.emo, fi);
+            if (ti >= 0) this._cache.preload(`${st.pack}:${ti}`, this._packs[st.pack], ti);
+          }
+        }
+      }
     } else {
       this._curEmotion = nextEmo;
       this._emoTrans = [];
@@ -844,7 +914,7 @@ export class AvatarController {
     );
     return {
       ready: this._ready,
-      engine: "jess-v13-fullframe-24fps",
+      engine: "jess-v14-fullframe-24fps",
       mode: this._mode,
       idleSpecial: this._idleSpecial?.kind || null,
       fps: this._fps,
@@ -948,7 +1018,7 @@ export class AvatarController {
           const idleCount = this._packs.idle?.count || 240;
           this._idleIdx = (gStart + gCount) % idleCount;
           this._idleSpecial = null;
-          this._idleGlanceCooldown = 190 + Math.floor(Math.random() * 90);
+          this._idleGlanceCooldown = 240 + Math.floor(Math.random() * 120);
         }
         return;
       }
@@ -994,7 +1064,7 @@ export class AvatarController {
       } else {
         curT = (nowMs - plan.startPerfMs) / 1000;
       }
-      const pIdx = clamp(Math.floor(curT * plan.fps), 0, plan.path.length - 1);
+      const pIdx = clamp(Math.round((curT + 0.070) * plan.fps), 0, plan.path.length - 1);
       this._spkIdx = plan.path[pIdx];
       this._predecodeUpcoming(pIdx);
       return;
@@ -1044,13 +1114,18 @@ export class AvatarController {
     const emoPack = this._packs[emoPackName];
     if (this._mode === "speaking" && this._speechPlan && emoPack) {
       const path = this._speechPlan.path;
-      for (let ahead = 1; ahead <= 5; ahead++) {
+      const curPackName = this._packs[this._curEmotion] ? this._curEmotion : "calm";
+      const curPack = this._packs[curPackName];
+      for (let ahead = 0; ahead <= 6; ahead++) {
         const k = Math.min(path.length - 1, planIdx + ahead);
         const fi = path[k];
         this._cache.preload(`${emoPackName}:${fi}`, emoPack, fi);
+        if (curPack && curPackName !== emoPackName) {
+          this._cache.preload(`${curPackName}:${fi}`, curPack, fi);
+        }
         // Preload upcoming transition frames too
-        if (ahead <= this._emoTrans.length) {
-          const st = this._emoTrans[ahead - 1];
+        if (ahead < this._emoTrans.length) {
+          const st = this._emoTrans[ahead];
           if (st.pack === "calm") {
             this._cache.preload(`calm:${fi}`, this._packs.calm, fi);
           } else {
@@ -1139,14 +1214,22 @@ export class AvatarController {
     const frameToDraw = bmp || this._lastDrawnFrame || this._neutralImg;
     if (frameToDraw) {
       this._lastDrawnFrame = frameToDraw;
-      this._drawFrame(frameToDraw);
+      let blendImg = null;
+      let blendAlpha = 0;
+      if (this._activeExitFrame && this._activeExitFrame.blendIdleIdx !== undefined && this._packs.idle) {
+        const iKey = `idle:${this._activeExitFrame.blendIdleIdx}`;
+        blendImg = this._cache.getSync(iKey);
+        if (!blendImg) this._cache.preload(iKey, this._packs.idle, this._activeExitFrame.blendIdleIdx);
+        blendAlpha = this._activeExitFrame.blendAlpha || 0;
+      }
+      this._drawFrame(frameToDraw, blendImg, blendAlpha);
     }
   }
 
   /**
    * Draw one whole photographic frame + seamless torso extension onto the 2D canvas.
    */
-  _drawFrame(frameImg) {
+  _drawFrame(frameImg, blendImg = null, blendAlpha = 0) {
     const ctx = this.ctx;
     const cw = this.canvas.width;
     const ch = this.canvas.height;
@@ -1168,6 +1251,12 @@ export class AvatarController {
     ctx.fillStyle = "#181a1e";
     ctx.fillRect(0, 0, cw, ch);
     ctx.drawImage(frameImg, dx, dy, drawW, drawMainH);
+    if (blendImg && blendAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = clamp(blendAlpha, 0, 1);
+      ctx.drawImage(blendImg, dx, dy, drawW, drawMainH);
+      ctx.restore();
+    }
     if (this._torsoImg && drawTorsoH > 0) {
       ctx.drawImage(this._torsoImg, dx, dy + drawMainH - 1, drawW, drawTorsoH + 2);
     }
