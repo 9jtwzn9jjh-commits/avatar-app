@@ -1,29 +1,32 @@
-import { AvatarController } from "./avatar.js?v=20261227d";
-import { VisemePlayer } from "./visemes.js?v=20261227d";
+import { AvatarController } from "./avatar.js?v=20261227e";
+import { VisemePlayer } from "./visemes.js?v=20261227e";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227d";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227d";
+} from "./expressions.js?v=20261227e";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227e";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
   XAI_FEMALE_VOICES,
   cleanApiKey,
   detectProviderFromKey,
+  isLikelySttHallucination,
   loadSettings,
   providerSupportsStt,
   saveSettings,
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227d";
+} from "./llm.js?v=20261227e";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/ict_head.glb";
 export const AVATAR_EXPRESSIONS_URL = "./data/expressions.json";
+
+const CALL_GREETING_RAW = "[emotion:smile][action:smile.genuine] Привет! Я на связи, слушаю тебя.";
 
 const DEMO_SAMPLES = {
   acceptance:
@@ -49,6 +52,7 @@ const els = {
   captionBox: document.getElementById("caption-box"),
   captionSpeaker: document.getElementById("caption-speaker"),
   captionText: document.getElementById("caption-text"),
+  audioUnlockBtn: document.getElementById("audio-unlock-btn"),
   interruptHint: document.getElementById("interrupt-hint"),
   voiceMeter: document.getElementById("voice-meter"),
   voiceBars: Array.from(document.querySelectorAll("#voice-meter span")),
@@ -95,6 +99,7 @@ const els = {
   providerVoiceSelect: document.getElementById("provider-voice-select"),
   voiceSelect: document.getElementById("voice-select"),
   testVoiceBtn: document.getElementById("test-voice-btn"),
+  voiceBargeInToggle: document.getElementById("voice-bargein-toggle"),
   clearKeyBtn: document.getElementById("clear-key-btn"),
   saveSettingsBtn: document.getElementById("save-settings-btn"),
   toast: document.getElementById("toast"),
@@ -111,16 +116,19 @@ let visemePlayer = null;
 let callActive = false;
 let callState = "idle"; // 'idle' | 'listening' | 'thinking' | 'speaking'
 let micMuted = false;
+let userRecording = false;
 let wakeLock = null;
 
 // Active turn / streaming / sentence playback state
 let turnToken = 0;
+let activeDrainToken = 0;
 let activeLlmAbort = null;
 let activeSttAbort = null;
 let activePrefetchAbort = null;
 let speechQueue = [];
-let drainingQueue = false;
 let streamFinished = true;
+let consecutiveSttFailures = 0;
+let blockedAudioItem = null;
 let captionHideTimer = null;
 let toastTimer = null;
 let meterRafId = null;
@@ -151,12 +159,13 @@ function showToast(msg, durationMs = 3400) {
 
 function showCaption(speaker, text, { autoHideMs = 0 } = {}) {
   clearTimeout(captionHideTimer);
-  if (!text || !text.trim()) {
+  const safeText = stripStreamingEmotionTags(text || "");
+  if (!safeText) {
     els.captionBox.classList.add("hidden");
     return;
   }
   els.captionSpeaker.textContent = speaker || "";
-  els.captionText.textContent = text.trim();
+  els.captionText.textContent = safeText;
   els.captionBox.classList.remove("hidden");
   if (autoHideMs > 0) {
     captionHideTimer = setTimeout(() => {
@@ -167,16 +176,41 @@ function showCaption(speaker, text, { autoHideMs = 0 } = {}) {
   }
 }
 
+function showBlockedAudioPrompt(parsed) {
+  blockedAudioItem = parsed;
+  els.audioUnlockBtn?.classList.remove("hidden");
+}
+
+function hideBlockedAudioPrompt() {
+  blockedAudioItem = null;
+  els.audioUnlockBtn?.classList.add("hidden");
+}
+
 function appendChatMessage(role, text) {
   const div = document.createElement("div");
   div.className = `msg msg-${role}`;
-  div.textContent = text;
+  div.textContent = stripStreamingEmotionTags(text || "") || text;
   els.messages.appendChild(div);
   els.messages.scrollTop = els.messages.scrollHeight;
   if (els.chatDrawer.classList.contains("hidden") && role === "assistant") {
     els.chatBadge.classList.remove("hidden");
   }
   return div;
+}
+
+function updateInterruptHint() {
+  if (callState === "speaking") {
+    const canVoiceBarge = Boolean(settings.voiceBargeIn) && callMic.mode === "stt";
+    els.interruptHint.textContent = canVoiceBarge
+      ? "Нажмите на экран или начните говорить, чтобы перебить"
+      : "Нажмите на экран, чтобы перебить";
+    els.interruptHint.classList.remove("hidden");
+  } else if (callActive && callState === "listening" && !micMuted && userRecording) {
+    els.interruptHint.textContent = "Нажмите на экран, чтобы отправить сразу";
+    els.interruptHint.classList.remove("hidden");
+  } else {
+    els.interruptHint.classList.add("hidden");
+  }
 }
 
 function setCallState(nextState) {
@@ -187,15 +221,14 @@ function setCallState(nextState) {
   if (!callActive && nextState === "idle") {
     els.statusText.textContent = hasActiveKey() ? "Готова к звонку" : "Демо-режим";
   } else if (nextState === "listening") {
-    els.statusText.textContent = micMuted ? "Микрофон выкл." : "Слушаю…";
+    els.statusText.textContent = micMuted ? "Микрофон выкл." : userRecording ? "Слушаю вас…" : "Слушаю…";
   } else if (nextState === "thinking") {
     els.statusText.textContent = "Думает…";
   } else if (nextState === "speaking") {
     els.statusText.textContent = "Говорит…";
   }
 
-  const showInterrupt = nextState === "speaking";
-  els.interruptHint.classList.toggle("hidden", !showInterrupt);
+  updateInterruptHint();
 
   const showMeter = callActive && !micMuted && (nextState === "listening" || nextState === "speaking");
   els.voiceMeter.classList.toggle("hidden", !showMeter);
@@ -228,7 +261,7 @@ function startMeterLoop() {
   const tick = () => {
     const level =
       callState === "speaking"
-        ? speech.getAudioLevel()
+        ? (speech.getAudioLevel() ?? 0)
         : callState === "listening" && !micMuted
           ? latestMicLevel
           : 0;
@@ -268,14 +301,29 @@ async function releaseWakeLock() {
   }
 }
 
+function handleReturnFromBackground() {
+  if (!callActive) return;
+  acquireWakeLock();
+  speech.setCallMode(true);
+  callMic.ensureActive();
+  if (callState === "speaking") {
+    speech.recoverPlaybackIfStalled();
+  }
+}
+
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && callActive) {
-    acquireWakeLock();
+    handleReturnFromBackground();
   }
+});
+window.addEventListener("pageshow", () => {
+  if (callActive) handleReturnFromBackground();
 });
 
 // Hands-free Call Microphone Manager
 const callMic = new HandsFreeCallMic({
+  voiceBargeIn: Boolean(settings.voiceBargeIn),
+  getPlaybackLevel: () => speech.getAudioLevel(),
   onLevel: (lvl) => {
     latestMicLevel = lvl;
     if (callState === "listening" && !micMuted) {
@@ -287,6 +335,13 @@ const callMic = new HandsFreeCallMic({
   onSpeechStart: () => {
     if (callActive && callState === "listening") {
       els.statusText.textContent = "Слушаю вас…";
+    }
+  },
+  onRecordingChange: (rec) => {
+    userRecording = Boolean(rec);
+    if (callActive && callState === "listening") {
+      els.statusText.textContent = micMuted ? "Микрофон выкл." : userRecording ? "Слушаю вас…" : "Слушаю…";
+      updateInterruptHint();
     }
   },
   onInterimText: (interim) => {
@@ -305,8 +360,12 @@ const callMic = new HandsFreeCallMic({
   onTextUtterance: async (text) => {
     if (!callActive || micMuted) return;
     const clean = (text || "").trim();
-    if (!clean) return;
+    if (!clean || isLikelySttHallucination(clean)) return;
     await runAssistantTurn(clean);
+  },
+  onStatusWarning: (msg) => {
+    showToast(msg, 3600);
+    updateInterruptHint();
   },
   onError: (msg) => {
     showToast(msg, 4800);
@@ -318,6 +377,7 @@ const callMic = new HandsFreeCallMic({
 
 async function handleRecordedUtterance(wavBlob) {
   const myToken = ++turnToken;
+  userRecording = false;
   callMic.setProcessingTurn(true);
   setCallState("thinking");
   showCaption("Вы", "Распознаю речь…");
@@ -337,9 +397,10 @@ async function handleRecordedUtterance(wavBlob) {
 
     if (myToken !== turnToken || !callActive) return;
 
+    consecutiveSttFailures = 0;
     const clean = (text || "").trim();
-    // Ignore empty / punctuation-only / noise transcripts
-    if (!clean || clean.replace(/[\s.,!?…-]+/g, "").length < 2) {
+    // Ignore empty / punctuation-only / noise / Whisper silence hallucinations
+    if (!clean || clean.replace(/[\s.,!?…-]+/g, "").length < 2 || isLikelySttHallucination(clean)) {
       showCaption("", "");
       callMic.setProcessingTurn(false);
       setCallState("listening");
@@ -350,12 +411,22 @@ async function handleRecordedUtterance(wavBlob) {
   } catch (err) {
     if (err?.name === "AbortError" || myToken !== turnToken) return;
 
-    // If custom OpenAI-compatible server doesn't support /audio/transcriptions, seamlessly switch to browser SpeechRecognition
-    if (settings.provider === "custom" && (err?.status === 404 || err?.status === 405) && callMic.hasBrowserRecognition) {
-      showToast("Сервер не поддерживает STT — переключаюсь на распознавание браузера.");
+    consecutiveSttFailures++;
+    const unsupportedEndpoint = err?.status === 404 || err?.status === 405 || err?.status === 501;
+
+    // On unsupported STT endpoint or repeated STT failures on ANY provider, switch to browser SpeechRecognition if available
+    if ((unsupportedEndpoint || consecutiveSttFailures >= 2) && callMic.hasBrowserRecognition) {
+      showToast(
+        unsupportedEndpoint
+          ? "Провайдер не поддерживает STT — переключаюсь на распознавание браузера."
+          : "Не удалось распознать речь через сервер — переключаюсь на распознавание браузера.",
+        4500
+      );
+      showCaption("", "");
       callMic.setProcessingTurn(false);
       setCallState("listening");
       await callMic.switchToBrowserFallback();
+      updateInterruptHint();
       return;
     }
 
@@ -374,6 +445,7 @@ async function handleRecordedUtterance(wavBlob) {
  */
 function interruptAssistant({ fromBargeIn = false } = {}) {
   turnToken++;
+  activeDrainToken = 0;
   activeLlmAbort?.abort();
   activeLlmAbort = null;
   activeSttAbort?.abort();
@@ -382,8 +454,8 @@ function interruptAssistant({ fromBargeIn = false } = {}) {
   activePrefetchAbort = null;
 
   speechQueue = [];
-  drainingQueue = false;
   streamFinished = true;
+  hideBlockedAudioPrompt();
 
   speech.cancel({ preserveUnlock: true });
   visemePlayer?.stop();
@@ -419,7 +491,8 @@ function applyEmotionAndActionCue(cue) {
 
 async function speakSingleSentence(parsed, myToken) {
   if (myToken !== turnToken) return;
-  const { cleanText, cues } = parsed;
+  const cleanText = stripStreamingEmotionTags(parsed?.cleanText || "");
+  const cues = parsed?.cues || [];
   if (!cleanText) return;
 
   setCallState("speaking");
@@ -433,10 +506,11 @@ async function speakSingleSentence(parsed, myToken) {
   // Prefetch next sentence in queue while this one plays (zero inter-sentence gap)
   if (speechQueue.length > 0 && shouldUseProviderTts()) {
     const nextItem = speechQueue[0];
-    if (nextItem?.cleanText) {
+    const nextClean = stripStreamingEmotionTags(nextItem?.cleanText || "");
+    if (nextClean) {
       activePrefetchAbort?.abort();
       activePrefetchAbort = new AbortController();
-      speech.prefetchProviderTTS(nextItem.cleanText, {
+      speech.prefetchProviderTTS(nextClean, {
         providerId: settings.provider,
         apiKey: activeApiKey(),
         xaiVoice: settings.xaiVoice,
@@ -472,6 +546,7 @@ async function speakSingleSentence(parsed, myToken) {
       openaiVoice: settings.openaiVoice,
       onStart: (audioEl) => {
         if (myToken !== turnToken) return;
+        hideBlockedAudioPrompt();
         visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
           emotionCues: cues,
           onEmotionCue: applyEmotionAndActionCue,
@@ -479,11 +554,15 @@ async function speakSingleSentence(parsed, myToken) {
         });
       },
       onEnd: () => {
-        visemePlayer?.stop();
+        if (myToken === turnToken) {
+          visemePlayer?.stop();
+        }
         playbackDoneResolve?.();
       },
       onError: () => {
-        visemePlayer?.stop();
+        if (myToken === turnToken) {
+          visemePlayer?.stop();
+        }
         playbackDoneResolve?.();
       },
     });
@@ -494,6 +573,11 @@ async function speakSingleSentence(parsed, myToken) {
       return;
     }
     if (res.reason === "cancelled" || res.reason === "aborted") return;
+    if (res.reason === "autoplay_blocked") {
+      showBlockedAudioPrompt({ ...parsed, cleanText });
+      showToast("Браузер заблокировал автовоспроизведение — нажмите кнопку на экране, чтобы услышать Джесс.", 4200);
+      return;
+    }
     // Otherwise fall through to browser SpeechSynthesis fallback!
   }
 
@@ -503,13 +587,16 @@ async function speakSingleSentence(parsed, myToken) {
     const finish = () => {
       if (settled) return;
       settled = true;
-      visemePlayer?.stop();
+      if (myToken === turnToken) {
+        visemePlayer?.stop();
+      }
       resolve();
     };
 
     const br = speech.speakBrowser(cleanText, {
       onStart: () => {
         if (myToken !== turnToken) return finish();
+        hideBlockedAudioPrompt();
         visemePlayer?.start(cleanText, {
           rate: 1.02,
           emotionCues: cues,
@@ -518,10 +605,19 @@ async function speakSingleSentence(parsed, myToken) {
         visemePlayer?.setExternalEndControlled(true);
       },
       onBoundary: (charIndex) => {
-        visemePlayer?.syncToCharIndex(charIndex);
+        if (myToken === turnToken) {
+          visemePlayer?.syncToCharIndex(charIndex);
+        }
       },
       onEnd: finish,
-      onError: finish,
+      onError: (msg, meta) => {
+        if (myToken === turnToken && meta?.blocked) {
+          showBlockedAudioPrompt({ ...parsed, cleanText });
+        } else if (myToken === turnToken && msg) {
+          showToast(msg, 3600);
+        }
+        finish();
+      },
     });
 
     if (!br || !br.started) {
@@ -536,8 +632,9 @@ async function speakSingleSentence(parsed, myToken) {
 }
 
 async function drainSpeechQueue(myToken) {
-  if (drainingQueue) return;
-  drainingQueue = true;
+  if (myToken !== turnToken) return;
+  if (activeDrainToken === myToken) return;
+  activeDrainToken = myToken;
 
   try {
     while (myToken === turnToken) {
@@ -550,7 +647,10 @@ async function drainSpeechQueue(myToken) {
       await new Promise((r) => setTimeout(r, 35));
     }
   } finally {
-    drainingQueue = false;
+    // Only clear activeDrainToken if THIS drain still owns it (prevents an interrupted old turn from clobbering a new turn)
+    if (activeDrainToken === myToken) {
+      activeDrainToken = 0;
+    }
     if (myToken === turnToken) {
       callMic.setAvatarSpeaking(false);
       callMic.setProcessingTurn(false);
@@ -567,15 +667,16 @@ async function drainSpeechQueue(myToken) {
 
 async function runAssistantTurn(userText, { existingToken = null } = {}) {
   const myToken = existingToken ?? ++turnToken;
+  activeDrainToken = 0;
   activeLlmAbort?.abort();
   activeLlmAbort = new AbortController();
   activePrefetchAbort?.abort();
   activePrefetchAbort = null;
 
+  hideBlockedAudioPrompt();
   speech.cancel({ preserveUnlock: true });
   visemePlayer?.stop();
   speechQueue = [];
-  drainingQueue = false;
   streamFinished = false;
 
   callMic.setProcessingTurn(true);
@@ -614,7 +715,7 @@ async function runAssistantTurn(userText, { existingToken = null } = {}) {
       messages: conversation,
       systemPrompt: buildSystemPrompt(),
       stream: true,
-      maxTokens: 320,
+      maxTokens: 1536,
       signal: activeLlmAbort.signal,
       onToken: (_delta, fullRaw) => {
         if (myToken !== turnToken) return;
@@ -671,17 +772,28 @@ async function runAssistantTurn(userText, { existingToken = null } = {}) {
 }
 
 async function startCall() {
-  // Synchronously unlock iOS audio inside user tap!
-  speech.unlock();
-
   if (!hasActiveKey()) {
+    speech.unlock();
     openNoKeyModal();
     return;
   }
 
   const sttMode = providerSupportsStt(settings.provider, settings.customBaseUrl) ? "stt" : "browser";
+
+  // Synchronously set play-and-record, unlock playback, and create/resume capture AudioContext INSIDE the user tap!
+  speech.setCallMode(true);
+  speech.unlock();
+  if (sttMode === "stt") {
+    callMic.prepareAudioContext();
+  }
+
   callActive = true;
   micMuted = false;
+  userRecording = false;
+  consecutiveSttFailures = 0;
+  hideBlockedAudioPrompt();
+  callMic.setVoiceBargeIn(Boolean(settings.voiceBargeIn));
+
   updateControlsUI();
   setCallState("listening");
   showCaption("", "");
@@ -689,6 +801,7 @@ async function startCall() {
   const started = await callMic.start(sttMode);
   if (!started) {
     callActive = false;
+    speech.setCallMode(false);
     updateControlsUI();
     setCallState("idle");
     return;
@@ -696,13 +809,29 @@ async function startCall() {
 
   acquireWakeLock();
   startMeterLoop();
+
+  // Brief greeting on connect so the user immediately hears that the call & audio work
+  if (callActive) {
+    const greeting = parseEmotionReply(CALL_GREETING_RAW);
+    const myToken = ++turnToken;
+    activeDrainToken = 0;
+    speechQueue = [greeting];
+    streamFinished = true;
+    callMic.setProcessingTurn(true);
+    appendChatMessage("assistant", greeting.cleanText);
+    drainSpeechQueue(myToken);
+  }
 }
 
 function endCall({ silentToast = false } = {}) {
   callActive = false;
   micMuted = false;
+  userRecording = false;
+  consecutiveSttFailures = 0;
+  hideBlockedAudioPrompt();
   callMic.stop();
   interruptAssistant();
+  speech.setCallMode(false);
   releaseWakeLock();
   updateControlsUI();
   setCallState("idle");
@@ -715,13 +844,14 @@ function endCall({ silentToast = false } = {}) {
 async function runDemoSample(sampleKey = "acceptance") {
   speech.unlock();
   closeNoKeyModal();
+  hideBlockedAudioPrompt();
   const raw = DEMO_SAMPLES[sampleKey] || DEMO_SAMPLES.acceptance;
   const parsed = parseEmotionReply(raw);
   const myToken = ++turnToken;
+  activeDrainToken = 0;
   speech.cancel({ preserveUnlock: true });
   visemePlayer?.stop();
   speechQueue = [parsed];
-  drainingQueue = false;
   streamFinished = true;
   appendChatMessage("assistant", parsed.cleanText);
   await drainSpeechQueue(myToken);
@@ -796,12 +926,21 @@ function openSettingsModal() {
   closeNoKeyModal();
   els.providerSelect.value = settings.provider;
   els.ttsModeSelect.value = settings.ttsMode || "auto";
+  if (els.voiceBargeInToggle) {
+    els.voiceBargeInToggle.checked = Boolean(settings.voiceBargeIn);
+  }
   populateVoiceSelect();
   syncProviderFields();
   els.modal.classList.remove("hidden");
 }
 
 function persistSettingsFromModal() {
+  const prevProvider = settings.provider;
+  const prevCustomUrl = settings.customBaseUrl;
+  const prevTtsMode = settings.ttsMode;
+  const prevXaiVoice = settings.xaiVoice;
+  const prevOpenaiVoice = settings.openaiVoice;
+
   const pid = els.providerSelect.value;
   settings.provider = pid;
   settings.apiKeys[pid] = cleanApiKey(els.apiKeyInput.value);
@@ -811,8 +950,47 @@ function persistSettingsFromModal() {
   if (pid === "xai" && els.providerVoiceSelect.value) settings.xaiVoice = els.providerVoiceSelect.value;
   if (pid === "openai" && els.providerVoiceSelect.value) settings.openaiVoice = els.providerVoiceSelect.value;
   settings.voiceURI = els.voiceSelect.value;
+  if (els.voiceBargeInToggle) {
+    settings.voiceBargeIn = Boolean(els.voiceBargeInToggle.checked);
+  }
+
   speech.setVoiceURI(settings.voiceURI);
+  callMic.setVoiceBargeIn(Boolean(settings.voiceBargeIn));
   saveSettings(settings);
+
+  // Apply mid-call settings changes sanely without breaking the active call
+  if (callActive) {
+    if (!hasActiveKey()) {
+      endCall({ silentToast: true });
+      showToast("API-ключ очищен — звонок завершён.");
+      return;
+    }
+
+    const voiceOrTtsChanged =
+      prevProvider !== settings.provider ||
+      prevTtsMode !== settings.ttsMode ||
+      prevXaiVoice !== settings.xaiVoice ||
+      prevOpenaiVoice !== settings.openaiVoice;
+    if (voiceOrTtsChanged) {
+      activePrefetchAbort?.abort();
+      activePrefetchAbort = null;
+    }
+
+    const providerOrUrlChanged = prevProvider !== settings.provider || prevCustomUrl !== settings.customBaseUrl;
+    if (providerOrUrlChanged) {
+      consecutiveSttFailures = 0;
+      const desiredSttMode = providerSupportsStt(settings.provider, settings.customBaseUrl) ? "stt" : "browser";
+      if (desiredSttMode !== callMic.mode) {
+        if (desiredSttMode === "browser") {
+          callMic.switchToBrowserFallback();
+        } else {
+          callMic.prepareAudioContext();
+          callMic.start("stt");
+        }
+      }
+    }
+  }
+
   updateControlsUI();
 }
 
@@ -829,6 +1007,19 @@ els.startCallBtn.addEventListener("click", () => startCall());
 els.demoTryBtn.addEventListener("click", () => runDemoSample("acceptance"));
 els.endCallBtn.addEventListener("click", () => endCall());
 
+els.audioUnlockBtn?.addEventListener("click", () => {
+  speech.unlock();
+  const item = blockedAudioItem;
+  hideBlockedAudioPrompt();
+  if (item) {
+    const myToken = ++turnToken;
+    activeDrainToken = 0;
+    speechQueue = [item];
+    streamFinished = true;
+    drainSpeechQueue(myToken);
+  }
+});
+
 els.micMuteBtn.addEventListener("click", () => {
   micMuted = !micMuted;
   callMic.setMuted(micMuted);
@@ -842,17 +1033,18 @@ els.speakerMuteBtn.addEventListener("click", () => {
   updateControlsUI();
 });
 
-// Tapping avatar canvas or caption during speaking/thinking interrupts Jess immediately
-els.canvas.addEventListener("click", () => {
+// Tapping avatar canvas or caption:
+// - during speaking/thinking: interrupts Jess immediately
+// - during listening (while speaking): flushes & sends utterance immediately
+function handleStageTap() {
   if (callState === "speaking" || callState === "thinking") {
     interruptAssistant({ fromBargeIn: false });
+  } else if (callActive && callState === "listening" && !micMuted) {
+    callMic.flushUtteranceNow();
   }
-});
-els.captionBox.addEventListener("click", () => {
-  if (callState === "speaking" || callState === "thinking") {
-    interruptAssistant({ fromBargeIn: false });
-  }
-});
+}
+els.canvas.addEventListener("click", handleStageTap);
+els.captionBox.addEventListener("click", handleStageTap);
 
 // Top bar & Drawer
 els.statusPill.addEventListener("click", () => {
@@ -938,8 +1130,13 @@ els.clearKeyBtn.addEventListener("click", () => {
   settings.apiKeys[pid] = "";
   els.apiKeyInput.value = "";
   saveSettings(settings);
-  updateControlsUI();
-  showToast("Ключ очищен");
+  if (callActive && pid === settings.provider) {
+    endCall({ silentToast: true });
+    showToast("Ключ очищен — звонок завершён");
+  } else {
+    updateControlsUI();
+    showToast("Ключ очищен");
+  }
 });
 
 els.testConnBtn.addEventListener("click", async () => {
@@ -978,8 +1175,8 @@ els.testVoiceBtn.addEventListener("click", () => {
   persistSettingsFromModal();
   const sample = parseEmotionReply("[emotion:smile][action:smile.genuine] Привет! Я Джесс, готова к разговору.");
   const myToken = ++turnToken;
+  activeDrainToken = 0;
   speechQueue = [sample];
-  drainingQueue = false;
   streamFinished = true;
   drainSpeechQueue(myToken);
 });
@@ -1011,6 +1208,11 @@ async function init() {
       provider: settings.provider,
       hasKey: hasActiveKey(),
       micMode: callMic.mode,
+      voiceBargeIn: Boolean(settings.voiceBargeIn),
+      userRecording,
+      activeDrainToken,
+      consecutiveSttFailures,
+      audioSessionType: navigator.audioSession?.type ?? null,
       avatar: avatar?.getDebugState?.() || null,
       conversationLength: conversation.length,
     }),

@@ -794,3 +794,46 @@ body {
     border: 1px solid var(--border-strong);
   }
 }
+
+/* Tap-to-hear audio unlock prompt when mobile browser blocks autoplay */
+.audio-unlock-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(30, 24, 12, 0.9);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #fde68a;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  transition: transform 0.14s, background 0.18s;
+}
+
+.audio-unlock-btn:active {
+  transform: scale(0.97);
+}
+
+/* Settings checkbox toggle row */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.toggle-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--call-green);
+  cursor: pointer;
+}

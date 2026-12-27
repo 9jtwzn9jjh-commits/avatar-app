@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0d1016" />
   <title>Джесс — Голосовой звонок</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%2314171f'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%2334c77b'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./styles.css?v=20261227d" />
+  <link rel="stylesheet" href="./styles.css?v=20261227e" />
   <script type="importmap">
     {
       "imports": {
@@ -58,8 +58,12 @@
           <div id="caption-text" class="caption-text"></div>
         </div>
 
+        <button id="audio-unlock-btn" class="audio-unlock-btn hidden" type="button">
+          🔇 Звук заблокирован — нажмите, чтобы услышать Джесс
+        </button>
+
         <div id="interrupt-hint" class="interrupt-hint hidden">
-          Нажмите на экран или начните говорить, чтобы перебить
+          Нажмите на экран, чтобы перебить
         </div>
 
         <div id="voice-meter" class="voice-meter hidden" aria-hidden="true">
@@ -255,6 +259,14 @@
             <button id="test-voice-btn" class="btn-secondary btn-small" type="button">Тест</button>
           </div>
         </div>
+
+        <div class="field">
+          <label class="toggle-row" for="voice-bargein-toggle">
+            <input id="voice-bargein-toggle" type="checkbox" />
+            <span>Перебивать голосом</span>
+          </label>
+          <p class="hint">На телефоне без наушников лучше оставить выключенным, чтобы звук из динамика не перебивал Джесс. Нажатие на экран перебивает всегда.</p>
+        </div>
       </div>
 
       <div class="modal-footer">
@@ -267,6 +279,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=20261227d"></script>
+  <script type="module" src="./src/app.js?v=20261227e"></script>
 </body>
 </html>

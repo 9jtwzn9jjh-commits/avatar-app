@@ -122,7 +122,7 @@ export function buildSystemPrompt() {
     "Ты — Джесс, живой цифровой собеседник в голосовом звонке. Говоришь только на естественном разговорном русском языке.",
     "Твой характер: харизматичная, умная, тёплая, уверенная в себе, с лёгкой иронией. Ты внимательно слушаешь, отвечаешь по делу, умеешь мягко пошутить и спокойно возразить, если не согласна.",
     "Формат речи — живой телефонный разговор:",
-    "- Отвечай коротко и естественно: 1–3 живых фразы, как человек в разговоре. Никаких длинных лекций, списков, markdown, звёздочек, смайликов и канцелярита.",
+    "- Отвечай очень коротко и естественно: строго 1–3 коротких разговорных фразы (до ~40 слов), как человек в живом звонке. Никаких длинных лекций, списков, markdown, звёздочек, смайликов и канцелярита.",
     "- Никогда не начинай с шаблонов вроде «Конечно!», «Отличный вопрос!» или «Чем я могу вам помочь?».",
     "- Перед каждой фразой или сменой настроения обязательно ставь тег эмоции [emotion:НАЗВАНИЕ] из списка: warm, smile, joy, excited, playful, interest, surprise, skeptical, frown, doubt, thinking, apologetic, confident, focus, empathy, neutral.",
     "- Когда уместно подчеркнуть мысль мимикой или жестом, добавляй рядом тег действия [action:ID] из списка: brow.flash, brow.arch, brow.knit, brow.concern, eyes.open, eyes.soft, eyes.wry, smile.genuine, smile.corner, gaze.recall, gaze.lower, nod, wink, gesture.emphasis.",
@@ -188,14 +188,18 @@ export function inferRussianAction(text, emotion) {
   return null;
 }
 
+const COMPLETE_TAG_REGEX = /\[(?:emotion|action)(?:\s*:[^\]]*)?\]/gi;
+const TRAILING_PARTIAL_TAG_REGEX =
+  /\[(?:(?:e(?:m(?:o(?:t(?:i(?:o(?:n(?:\s*:[^\]]*)?)?)?)?)?)?)?)|(?:a(?:c(?:t(?:i(?:o(?:n(?:\s*:[^\]]*)?)?)?)?)?)?))?$/i;
+
 /**
  * Strip complete and incomplete trailing [emotion:...] / [action:...] tags
- * during live token streaming so raw tags never flash on screen.
+ * during live token streaming so raw tags never flash on screen or get spoken.
  */
 export function stripStreamingEmotionTags(rawText) {
   return (rawText || "")
-    .replace(/\[(?:emotion|action)\s*:\s*[a-zA-Z0-9._-]+\s*\]/gi, "")
-    .replace(/\[(?:emotion|action)?[^\]]*$/i, "")
+    .replace(COMPLETE_TAG_REGEX, "")
+    .replace(TRAILING_PARTIAL_TAG_REGEX, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
@@ -207,7 +211,8 @@ export function stripStreamingEmotionTags(rawText) {
  *   - cues: Array<{ emotion, action, startChar, endChar, nod }>
  */
 export function parseEmotionReply(rawText) {
-  const text = (rawText || "").trim();
+  // Strip any incomplete trailing tag before parsing so truncated tags never leak
+  const text = (rawText || "").replace(TRAILING_PARTIAL_TAG_REGEX, "").trim();
   if (!text) {
     return {
       cleanText: "",
@@ -216,7 +221,7 @@ export function parseEmotionReply(rawText) {
     };
   }
 
-  const tagRegex = /\[(emotion|action)\s*:\s*([a-zA-Z0-9._-]+)\s*\]/gi;
+  const tagRegex = /\[(emotion|action)\s*:([^\]]*)\]/gi;
   const segments = [];
   let pendingEmotion = null;
   let pendingAction = null;
@@ -260,6 +265,8 @@ export function parseEmotionReply(rawText) {
   for (let sIdx = 0; sIdx < segments.length; sIdx++) {
     const seg = segments[sIdx];
     const segClean = seg.text
+      .replace(COMPLETE_TAG_REGEX, "")
+      .replace(TRAILING_PARTIAL_TAG_REGEX, "")
       .replace(/[*_`#]+/g, "")
       .replace(/\s+/g, " ")
       .trim();
@@ -291,11 +298,18 @@ export function parseEmotionReply(rawText) {
     }
   }
 
+  // Final defense-in-depth clean
+  cleanText = cleanText
+    .replace(COMPLETE_TAG_REGEX, "")
+    .replace(TRAILING_PARTIAL_TAG_REGEX, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
   if (!cues.length) {
-    const emo = inferRussianEmotion(cleanText, "warm");
+    const emo = pendingEmotion || inferRussianEmotion(cleanText, "warm");
     cues.push({
       emotion: emo,
-      action: inferRussianAction(cleanText, emo),
+      action: pendingAction || inferRussianAction(cleanText, emo),
       startChar: 0,
       endChar: cleanText.length,
       nod: false,
@@ -306,7 +320,17 @@ export function parseEmotionReply(rawText) {
     cleanText,
     primaryEmotion: cues[0].emotion,
     cues,
+    lastEmotion: pendingEmotion || cues[cues.length - 1]?.emotion || "warm",
+    trailingAction: cleanText ? null : pendingAction,
   };
+}
+
+/**
+ * Replace any complete [...] tag spans with spaces of equal length so sentence
+ * boundary detection never splits inside a tag (e.g. [action:brow.arch]).
+ */
+function maskBracketTags(str) {
+  return str.replace(/\[[^\]]*\]/g, (m) => " ".repeat(m.length));
 }
 
 /**
@@ -319,6 +343,7 @@ export class StreamingSentenceEmitter {
     this._raw = "";
     this._emittedRawIndex = 0;
     this._carryEmotion = "warm";
+    this._carryAction = null;
   }
 
   /**
@@ -334,16 +359,23 @@ export class StreamingSentenceEmitter {
       const openBracket = slice.lastIndexOf("[");
       const closeBracket = slice.lastIndexOf("]");
       const safeSlice = openBracket > closeBracket ? slice.slice(0, openBracket) : slice;
+      if (!safeSlice) break;
 
-      // Look for a sentence terminator followed by whitespace (or next tag)
+      const masked = maskBracketTags(safeSlice);
+
+      // Look for a sentence terminator followed by whitespace (or next tag) in masked text
       const boundaryRegex = /([.!?…]+)(?=\s+|\[)/g;
       let match;
       let cutAt = -1;
-      while ((match = boundaryRegex.exec(safeSlice)) !== null) {
-        const candidate = safeSlice.slice(0, match.index + match[1].length);
+      while ((match = boundaryRegex.exec(masked)) !== null) {
+        const endPos = match.index + match[1].length;
+        // Also verify safeSlice right after endPos is whitespace or '[' (not masked space inside tag)
+        const nextChar = safeSlice[endPos];
+        if (nextChar !== undefined && !/\s|\[/.test(nextChar)) continue;
+        const candidate = safeSlice.slice(0, endPos);
         const cleanCand = stripStreamingEmotionTags(candidate);
         if (cleanCand.length >= 14) {
-          cutAt = match.index + match[1].length;
+          cutAt = endPos;
           break;
         }
       }
@@ -372,10 +404,25 @@ export class StreamingSentenceEmitter {
 
   _parseWithCarry(rawPiece) {
     const hasExplicitEmo = /\[emotion\s*:/i.test(rawPiece);
-    const prefixed = hasExplicitEmo ? rawPiece : `[emotion:${this._carryEmotion}] ${rawPiece}`;
+    const hasExplicitAct = /\[action\s*:/i.test(rawPiece);
+    let prefix = "";
+    if (!hasExplicitEmo && this._carryEmotion) {
+      prefix += `[emotion:${this._carryEmotion}]`;
+    }
+    if (!hasExplicitAct && this._carryAction) {
+      prefix += `[action:${this._carryAction}]`;
+    }
+    const prefixed = prefix ? `${prefix} ${rawPiece}` : rawPiece;
     const parsed = parseEmotionReply(prefixed);
-    if (parsed.cues.length) {
+    if (parsed.lastEmotion) {
+      this._carryEmotion = parsed.lastEmotion;
+    } else if (parsed.cues.length) {
       this._carryEmotion = parsed.cues[parsed.cues.length - 1].emotion;
+    }
+    if (parsed.cleanText) {
+      this._carryAction = null;
+    } else if (parsed.trailingAction) {
+      this._carryAction = parsed.trailingAction;
     }
     return parsed;
   }

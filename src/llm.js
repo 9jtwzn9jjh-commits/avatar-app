@@ -120,6 +120,21 @@ export function detectProviderFromKey(rawKey) {
   return null;
 }
 
+export function isLikelyMobileDevice() {
+  if (typeof navigator === "undefined") return false;
+  if (navigator.userAgentData && typeof navigator.userAgentData.mobile === "boolean") {
+    return navigator.userAgentData.mobile;
+  }
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod|Android|Mobile|IEMobile|Opera Mini/i.test(ua)) return true;
+  if (typeof window !== "undefined" && window.matchMedia) {
+    try {
+      if (window.matchMedia("(pointer: coarse)").matches && window.innerWidth <= 900) return true;
+    } catch (_) {}
+  }
+  return false;
+}
+
 export function getDefaultSettings() {
   return {
     provider: "xai",
@@ -137,6 +152,7 @@ export function getDefaultSettings() {
     xaiVoice: "ara",
     openaiVoice: "nova",
     muted: false,
+    voiceBargeIn: !isLikelyMobileDevice(),
   };
 }
 
@@ -180,6 +196,7 @@ export function loadSettings() {
       ttsMode: parsed.ttsMode === "browser" ? "browser" : "auto",
       xaiVoice: parsed.xaiVoice || defaults.xaiVoice,
       openaiVoice: parsed.openaiVoice || defaults.openaiVoice,
+      voiceBargeIn: typeof parsed.voiceBargeIn === "boolean" ? parsed.voiceBargeIn : defaults.voiceBargeIn,
     };
 
     if (migrated) {
@@ -871,11 +888,75 @@ export function providerSupportsStt(providerId, customBaseUrl = "") {
   return false;
 }
 
+const STT_HALLUCINATION_PATTERNS = [
+  /^продолжение следует$/i,
+  /^субтитры\s+(сделал|создавал|подготовил|предоставлены|делал|добавил|написал)/i,
+  /^редактор субтитров/i,
+  /^корректор\s+[а-яёa-z]/i,
+  /^спасибо за просмотр/i,
+  /^благодарю за просмотр/i,
+  /^спасибо за внимание$/i,
+  /^подписывайтесь на (мой )?канал/i,
+  /^ставьте лайк/i,
+  /^не забудьте подписаться/i,
+  /^amara\.org/i,
+  /^subtitles by/i,
+  /^thank(s| you) for watching/i,
+  /^please subscribe/i,
+  /^like and subscribe/i,
+  /^(музыка|смех|аплодисменты|тишина|music|applause|laughter)$/i,
+  /^[♪♫\s.,!?…-]+$/,
+];
+
+/**
+ * Filter common Whisper / STT silence hallucinations so background silence
+ * doesn't trigger phantom turns.
+ */
+export function isLikelySttHallucination(text) {
+  const raw = (text || "").trim();
+  if (!raw) return true;
+  // Bracketed or parenthesized sound effects only, e.g. [музыка], (смех)
+  if (/^[\[\(][^\]\)]{1,32}[\]\)]$/.test(raw)) return true;
+  const normalized = raw
+    .toLowerCase()
+    .replace(/[«»"'„“.,!?…:;()\[\]—–-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized || normalized.length < 2) return true;
+  return STT_HALLUCINATION_PATTERNS.some((re) => re.test(normalized));
+}
+
+function buildSttFormData(providerId, audioBlob, language, minimal = false) {
+  const form = new FormData();
+  if (providerId === "xai") {
+    if (!minimal) {
+      form.append("model", "grok-voice-transcribe-2.0");
+      if (language) {
+        form.append("language", language);
+        form.append("format", "true");
+      }
+    }
+    // Per official xAI STT REST docs (POST /v1/stt): file MUST be the last field,
+    // and audio_format must NOT be set for container formats like WAV.
+    form.append("file", audioBlob, "utterance.wav");
+  } else {
+    form.append("model", "whisper-1");
+    if (!minimal) {
+      if (language) form.append("language", language);
+      form.append("response_format", "json");
+    }
+    form.append("file", audioBlob, "utterance.wav");
+  }
+  return form;
+}
+
 /**
  * Transcribe recorded WAV audio via provider Speech-to-Text REST endpoint (CORS-verified):
- *  - xAI (Grok): POST https://api.x.ai/v1/stt (model=grok-voice-transcribe-2.0, file LAST per xAI docs)
+ *  - xAI (Grok): POST https://api.x.ai/v1/stt (model=grok-voice-transcribe-2.0, format+language, file LAST per xAI docs)
  *  - OpenAI:     POST https://api.openai.com/v1/audio/transcriptions (model=whisper-1)
  *  - Custom:     POST <baseUrl>/audio/transcriptions (OpenAI-compatible)
+ *
+ * Retries once with a minimal multipart form if the server rejects with 400 or 422.
  */
 export async function transcribeAudio({
   providerId,
@@ -896,15 +977,8 @@ export async function transcribeAudio({
   }
 
   let endpoint = "";
-  const form = new FormData();
-
   if (providerId === "xai") {
     endpoint = cfg.sttEndpoint || "https://api.x.ai/v1/stt";
-    form.append("model", "grok-voice-transcribe-2.0");
-    form.append("format", "true");
-    if (language) form.append("language", language);
-    // Per official xAI STT docs: file MUST be appended after all other multipart fields
-    form.append("file", audioBlob, "utterance.wav");
   } else if (providerId === "openai" || providerId === "custom") {
     endpoint = providerId === "openai"
       ? (cfg.sttEndpoint || "https://api.openai.com/v1/audio/transcriptions")
@@ -912,32 +986,36 @@ export async function transcribeAudio({
     if (!endpoint) {
       throw new Error("Не указан адрес API для распознавания речи.");
     }
-    form.append("model", "whisper-1");
-    if (language) form.append("language", language);
-    form.append("response_format", "json");
-    form.append("file", audioBlob, "utterance.wav");
   } else {
     throw new Error(`Провайдер ${cfg.label} не поддерживает прямой STT.`);
   }
 
   const tc = createTimeoutController(signal, timeoutMs);
   try {
-    let resp;
-    try {
-      resp = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-        },
-        body: form,
-        signal: tc.signal,
-      });
-    } catch (err) {
-      if (tc.isTimedOut()) {
-        throw new Error(`Превышено время ожидания распознавания речи (${cfg.label}).`);
+    const attemptFetch = async (minimal) => {
+      const form = buildSttFormData(providerId, audioBlob, language, minimal);
+      try {
+        return await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${key}`,
+          },
+          body: form,
+          signal: tc.signal,
+        });
+      } catch (err) {
+        if (tc.isTimedOut()) {
+          throw new Error(`Превышено время ожидания распознавания речи (${cfg.label}).`);
+        }
+        if (err?.name === "AbortError") throw err;
+        throw new Error(formatNetworkError(providerId));
       }
-      if (err?.name === "AbortError") throw err;
-      throw new Error(formatNetworkError(providerId));
+    };
+
+    let resp = await attemptFetch(false);
+    if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+      // Retry once with minimal multipart form (just file for xAI, model+file for OpenAI/custom)
+      resp = await attemptFetch(true);
     }
 
     if (!resp.ok) {
