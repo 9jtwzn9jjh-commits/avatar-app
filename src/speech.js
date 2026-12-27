@@ -267,21 +267,32 @@ export class SpeechManager {
       const ch = decoded.getChannelData(0);
       const sr = decoded.sampleRate || 24000;
       const total = ch.length;
-      const thresh = 0.0055;
-      let first = 0;
-      while (first < total && Math.abs(ch[first]) < thresh) first++;
-      let last = total - 1;
-      while (last > first && Math.abs(ch[last]) < thresh) last--;
+      // 10ms RMS-block silence detector (~ -36.5 dB) so trailing/leading silence trims reliably without clipping words
+      const blockLen = Math.max(1, Math.round(sr * 0.010));
+      const rmsThresh = 0.018;
+      let first = total;
+      let last = 0;
+      for (let pos = 0; pos < total; pos += blockLen) {
+        const end = Math.min(total, pos + blockLen);
+        let sumSq = 0;
+        for (let i = pos; i < end; i++) sumSq += ch[i] * ch[i];
+        const rms = Math.sqrt(sumSq / Math.max(1, end - pos));
+        if (rms >= rmsThresh) {
+          if (first === total) first = pos;
+          last = end - 1;
+        }
+      }
+      if (first >= total) { first = 0; last = total - 1; }
 
-      const leadPad = Math.round(sr * 0.040);
-      const trailPad = Math.round(sr * 0.115);
+      const leadPad = Math.round(sr * 0.020);
+      const trailPad = Math.round(sr * 0.055);
       const trimStart = Math.max(0, first - leadPad);
       const trimEnd = Math.min(total, last + trailPad);
       const trimmedLen = trimEnd - trimStart;
 
       let blobUrl;
       let envBuffer = decoded;
-      if (first < last && trimmedLen > sr * 0.15 && (total - trimmedLen) > sr * 0.12) {
+      if (first < last && trimmedLen > sr * 0.15 && (total - trimmedLen) > sr * 0.04) {
         const wavBlob = this._encodeTrimmedWav(decoded, trimStart, trimEnd);
         blobUrl = URL.createObjectURL(wavBlob);
         const sub = ch.subarray(trimStart, trimEnd);
@@ -333,6 +344,14 @@ export class SpeechManager {
    */
   getAudioWindow() {
     return this._currentAudioWindow;
+  }
+
+  getAudioEnvelope() {
+    return this._currentEnvelope || null;
+  }
+
+  getAudioEnvelopeFps() {
+    return this._currentEnvelopeFps || ENVELOPE_FPS;
   }
 
   getAudioLevel() {

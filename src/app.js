@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227m";
-import { VisemePlayer } from "./visemes.js?v=20261227m";
+import { AvatarController } from "./avatar.js?v=20261227n";
+import { VisemePlayer } from "./visemes.js?v=20261227n";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227m";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227m";
+} from "./expressions.js?v=20261227n";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227n";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,7 +20,7 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227m";
+} from "./llm.js?v=20261227n";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/jess_v4";
@@ -570,6 +570,8 @@ async function speakSingleSentence(parsed, myToken) {
           emotionCues: cues,
           onEmotionCue: onTimedCue,
           audioWindow: speech.getAudioWindow(),
+          audioEnvelope: speech.getAudioEnvelope(),
+          envelopeFps: speech.getAudioEnvelopeFps(),
         });
       },
       onEnd: () => {
@@ -663,7 +665,7 @@ async function drainSpeechQueue(myToken) {
         const nextParsed = speechQueue.shift();
         await speakSingleSentence(nextParsed, myToken);
         if (myToken === turnToken && speechQueue.length > 0) {
-          await new Promise((r) => setTimeout(r, 230));
+          await new Promise((r) => setTimeout(r, 35));
         }
         continue;
       }

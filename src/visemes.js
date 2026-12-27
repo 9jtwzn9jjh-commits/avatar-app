@@ -1,10 +1,5 @@
 /**
- * Russian text-to-viseme mapping & continuous coarticulated audio-aligned lip-sync driver (v4.0).
- * - Drives continuous 2D speech parameters (openness 0..4, shape 0..4, pbm 0..1, fv 0..1)
- *   for 60 FPS GPU optical-flow morphing with jaw/chin/cheek motion.
- * - Lookahead coarticulation blends smoothly between neighboring phonemes (zero sprite cuts!).
- * - Moderate conversational amplitude (no gaping A or fish-mouth O).
- * - Feeds smoothed speech energy & syllable emphasis to AvatarController for upper-face life & phrasing nods.
+ * Russian text-to-viseme mapping & audio-envelope-aligned multi-step lip-sync driver (v5.0).
  */
 
 export const CYR_TO_VISEME = {
@@ -30,38 +25,36 @@ const LAT_TO_VISEME = {
   r: "R", k: "KGH", g: "KGH", h: "KGH", q: "KGH", j: "SHZH",
 };
 
-// Coarticulated targets in our dense 8x5 parametric grid (open: 0..7, shape: 0..4):
-// Distinct conversational vowel heights & shapes: rounded U/O vs neutral A vs spread E/IY
-export const VISEME_TARGETS = {
-  rest: { open: 0.0, shape: 2.0, pbm: 0, fv: 0 },
-  PBM:  { open: 0.0, shape: 2.0, pbm: 1, fv: 0 },
-  FV:   { open: 0.65, shape: 2.4, pbm: 0, fv: 1 },
-  A:    { open: 6.4, shape: 2.0, pbm: 0, fv: 0 },
-  O:    { open: 5.1, shape: 0.65, pbm: 0, fv: 0 },
-  U:    { open: 3.5, shape: 0.0, pbm: 0, fv: 0 },
-  E:    { open: 4.9, shape: 3.75, pbm: 0, fv: 0 },
-  IY:   { open: 3.3, shape: 4.0, pbm: 0, fv: 0 },
-  SHZH: { open: 2.0, shape: 0.25, pbm: 0, fv: 0 },
-  SZC:  { open: 1.45, shape: 3.45, pbm: 0, fv: 0 },
-  TDNL: { open: 2.15, shape: 2.6, pbm: 0, fv: 0 },
-  R:    { open: 2.5, shape: 1.8, pbm: 0, fv: 0 },
-  KGH:  { open: 2.7, shape: 2.0, pbm: 0, fv: 0 },
+export const VISEME_STEP_PEAKS = {
+  rest: 0.0,
+  PBM:  3.0,
+  A:    3.0,
+  O:    3.0,
+  U:    2.9,
+  E:    2.9,
+  IY:   2.8,
+  FV:   2.7,
+  SHZH: 2.8,
+  SZC:  2.4,
+  TDNL: 2.5,
+  R:    2.5,
+  KGH:  2.6,
 };
 
 const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
 
 function charDurationUnit(ch, viseme) {
   if (viseme) {
-    if (viseme === "PBM") return 1.02;
+    if (viseme === "PBM") return 1.05;
     if (viseme === "FV") return 0.90;
-    if (VOWELS.has(viseme)) return 1.48;
+    if (VOWELS.has(viseme)) return 1.55;
     if (viseme === "SHZH" || viseme === "SZC") return 0.90;
     if (viseme === "R") return 0.78;
     return 0.72;
   }
-  if (ch === "," || ch === ";" || ch === ":" || ch === "—") return 1.9;
-  if (ch === "." || ch === "!" || ch === "?" || ch === "…") return 2.5;
-  if (ch === " " || ch === "\n") return 0.34;
+  if (ch === "," || ch === ";" || ch === ":" || ch === "—") return 1.8;
+  if (ch === "." || ch === "!" || ch === "?" || ch === "…") return 2.2;
+  if (ch === " " || ch === "\n") return 0.30;
   return 0;
 }
 
@@ -114,16 +107,58 @@ export function buildVisemeTimeline(text, rate = 1.0) {
   raw.push({
     viseme: "rest",
     start: cursor,
-    end: cursor + 0.10,
+    end: cursor + 0.08,
     charStart: text.length,
     charEnd: text.length,
   });
 
+  let cum = 0;
+  for (const ev of raw) {
+    ev.cumStart = cum;
+    const weight = ev.viseme === "rest" ? 0.06 : (VOWELS.has(ev.viseme) ? 1.25 : 0.85);
+    cum += (ev.end - ev.start) * weight;
+    ev.cumEnd = cum;
+  }
+
   return {
     text,
     events: raw,
-    totalDuration: Math.max(0.25, cursor + 0.10),
+    totalDuration: Math.max(0.25, cursor + 0.08),
+    totalActivity: Math.max(0.01, cum),
   };
+}
+
+function buildCumulativeAudio(envelope, fps, winStart, winEnd) {
+  if (!envelope || !envelope.length || !fps) return null;
+  const i0 = Math.max(0, Math.floor(winStart * fps));
+  const i1 = Math.min(envelope.length - 1, Math.ceil(winEnd * fps));
+  if (i1 <= i0 + 2) return null;
+  const len = i1 - i0 + 1;
+  const cum = new Float32Array(len);
+  let acc = 0;
+  for (let i = 0; i < len; i++) {
+    const v = Math.max(0, envelope[i0 + i] || 0);
+    const w = v > 0.04 ? (0.18 + Math.pow(v, 0.65)) : 0.015;
+    acc += w;
+    cum[i] = acc;
+  }
+  if (acc <= 0.001) return null;
+  for (let i = 0; i < len; i++) cum[i] /= acc;
+  return { cum, i0, fps };
+}
+
+function mapActivityToTimelineTime(timeline, frac) {
+  const target = Math.max(0, Math.min(1, frac)) * timeline.totalActivity;
+  const events = timeline.events;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (target <= ev.cumEnd || i === events.length - 1) {
+      const span = Math.max(1e-5, ev.cumEnd - ev.cumStart);
+      const u = Math.max(0, Math.min(1, (target - ev.cumStart) / span));
+      return ev.start + u * (ev.end - ev.start);
+    }
+  }
+  return timeline.totalDuration;
 }
 
 export class VisemePlayer {
@@ -148,9 +183,7 @@ export class VisemePlayer {
     this._smoothAudioLevel = 0;
   }
 
-  get isPlaying() {
-    return this._playing;
-  }
+  get isPlaying() { return this._playing; }
 
   start(text, { rate = 1.0, emotionCues = [], onEmotionCue = null, onComplete = null, onStop = null } = {}) {
     this.stop();
@@ -184,14 +217,19 @@ export class VisemePlayer {
     return this._timeline;
   }
 
-  /**
-   * Drive continuous coarticulated mouth parameters synced to a real playing HTMLAudioElement + decoded RMS envelope.
-   */
   startWithAudio(
     text,
     audioEl,
     getAudioLevel,
-    { emotionCues = [], onEmotionCue = null, onComplete = null, onStop = null, audioWindow = null } = {}
+    {
+      emotionCues = [],
+      onEmotionCue = null,
+      onComplete = null,
+      onStop = null,
+      audioWindow = null,
+      audioEnvelope = null,
+      envelopeFps = 50,
+    } = {}
   ) {
     this.stop();
     this._startWithAudioCount++;
@@ -204,42 +242,50 @@ export class VisemePlayer {
     this._playing = true;
     this._externalEndControlled = true;
     this._startPerfMs = performance.now();
+    this._smoothAudioLevel = 0;
+
+    let cumAudioCache = null;
 
     const tick = (nowMs) => {
       if (!this._playing) return;
       this._audioTicks++;
 
       const rawDur = audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0.12
-        ? audioEl.duration
-        : null;
+        ? audioEl.duration : null;
       const winEndValid = audioWindow && Number.isFinite(audioWindow.endSec) && audioWindow.endSec > 0.12
-        ? audioWindow.endSec
-        : null;
+        ? audioWindow.endSec : null;
       const dur = rawDur || winEndValid || this._timeline.totalDuration;
 
       const curTime = audioEl && Number.isFinite(audioEl.currentTime) && audioEl.currentTime > 0
-        ? audioEl.currentTime
-        : Math.max(0, (nowMs - this._startPerfMs) / 1000);
+        ? audioEl.currentTime : Math.max(0, (nowMs - this._startPerfMs) / 1000);
 
       const winStart = audioWindow && Number.isFinite(audioWindow.startSec) && audioWindow.startSec >= 0 && audioWindow.startSec < dur - 0.08
-        ? audioWindow.startSec
-        : 0;
+        ? audioWindow.startSec : 0;
       const winEnd = winEndValid && winEndValid > winStart + 0.08
-        ? Math.min(dur, winEndValid)
-        : dur;
+        ? Math.min(dur, winEndValid) : dur;
+
+      if (!cumAudioCache && audioEnvelope && audioEnvelope.length > 4) {
+        cumAudioCache = buildCumulativeAudio(audioEnvelope, envelopeFps || 50, winStart, winEnd);
+      }
 
       let level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
       if (audioEl && (audioEl.paused || audioEl.ended)) level = 0;
 
-      if (curTime < winStart - 0.04 || curTime > winEnd + 0.06) {
+      if (curTime < winStart - 0.03 || curTime > winEnd + 0.05) {
         this._lastWeights = { rest: 1.0 };
         this.avatar?.setSpeechEnergy?.(0);
-        this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
+        this.avatar?.setVisemeTarget?.({ viseme: "rest", step: 0, active: false });
         this.avatar?.setViseme?.("rest", 1.0);
       } else {
-        const activeSpan = Math.max(0.15, winEnd - winStart);
-        const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
-        const mappedT = progress * this._timeline.totalDuration;
+        let mappedT;
+        if (cumAudioCache) {
+          const idx = Math.max(0, Math.min(cumAudioCache.cum.length - 1, Math.round(curTime * cumAudioCache.fps) - cumAudioCache.i0));
+          mappedT = mapActivityToTimelineTime(this._timeline, cumAudioCache.cum[idx]);
+        } else {
+          const activeSpan = Math.max(0.15, winEnd - winStart);
+          const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
+          mappedT = progress * this._timeline.totalDuration;
+        }
         this._applyAtTime(mappedT, level);
       }
 
@@ -295,16 +341,10 @@ export class VisemePlayer {
     const events = tl.events;
     let idx = events.length - 1;
     for (let i = 0; i < events.length; i++) {
-      if (t < events[i].end) {
-        idx = i;
-        break;
-      }
+      if (t < events[i].end) { idx = i; break; }
     }
     const cur = events[idx];
-    const next = idx + 1 < events.length ? events[idx + 1] : null;
-    const localU = Math.max(0, Math.min(1, (t - cur.start) / Math.max(0.015, cur.end - cur.start)));
 
-    // Trigger emotion + action cue matching current spoken character
     if (this._emotionCues.length && this._onEmotionCue) {
       const cIdx = this._emotionCues.findIndex(
         (c) => cur.charStart >= c.startChar && cur.charStart <= c.endChar
@@ -317,69 +357,43 @@ export class VisemePlayer {
 
     const hasAudio = typeof audioLevel === "number" && Number.isFinite(audioLevel);
 
-    // True silence/pause in real audio -> smoothly close mouth to rest
-    if (hasAudio && audioLevel < 0.025) {
+    if (hasAudio && audioLevel < 0.03) {
+      this._smoothAudioLevel *= 0.6;
       this._lastWeights = { rest: 1.0 };
       this.avatar?.setSpeechEnergy?.(0);
-      this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
+      this.avatar?.setVisemeTarget?.({ viseme: "rest", step: 0, active: false });
       this.avatar?.setVisemeWeights?.({ rest: 1.0 });
       return;
     }
 
-    // Smooth audio RMS slightly to prevent micro-jitter flapping while keeping crisp syllable peaks
     if (hasAudio) {
-      this._smoothAudioLevel += (audioLevel - this._smoothAudioLevel) * 0.38;
+      this._smoothAudioLevel += (audioLevel - this._smoothAudioLevel) * 0.45;
     } else {
-      this._smoothAudioLevel = 0.65;
+      this._smoothAudioLevel = 0.72;
     }
-    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, this._smoothAudioLevel), 0.62)) : 0.75;
+    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, this._smoothAudioLevel), 0.52)) : 0.80;
     this.avatar?.setSpeechEnergy?.(energy);
 
-    // Anticipatory vowel coarticulation: consonants inherit 55% of the upcoming vowel's rounding/spread
-    // so rounded O/U and spread E/IY hold long enough to read clearly in motion!
-    const tCur = VISEME_TARGETS[cur.viseme] || VISEME_TARGETS.rest;
-    const tNext = next ? (VISEME_TARGETS[next.viseme] || VISEME_TARGETS.rest) : VISEME_TARGETS.rest;
-    let curShape = tCur.shape;
-    if (!VOWELS.has(cur.viseme) && cur.viseme !== "rest" && cur.viseme !== "PBM") {
-      for (let k = idx + 1; k <= Math.min(events.length - 1, idx + 2); k++) {
-        if (VOWELS.has(events[k].viseme)) {
-          const vTarget = VISEME_TARGETS[events[k].viseme];
-          curShape = curShape + (vTarget.shape - curShape) * 0.55;
-          break;
-        }
-      }
+    let vis = cur.viseme;
+    if (vis === "rest" && hasAudio && this._smoothAudioLevel > 0.12) {
+      if (idx + 1 < events.length && events[idx + 1].viseme !== "rest") vis = events[idx + 1].viseme;
+      else if (idx > 0 && events[idx - 1].viseme !== "rest") vis = events[idx - 1].viseme;
+      else vis = "A";
     }
 
-    const coartBlend = localU > 0.72 ? (localU - 0.72) / 0.28 : 0;
-    const sBlend = coartBlend * coartBlend * (3 - 2 * coartBlend);
-    const targetShape = curShape + (tNext.shape - curShape) * (sBlend * 0.35);
-
-    // Openness driven by both phoneme target AND smoothed live syllable RMS (0..7 dense grid)
-    const audioOpenBoost = hasAudio ? (0.38 + 0.78 * energy) : 0.88;
-    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.25)) * audioOpenBoost;
-
-    if (cur.viseme === "rest" && hasAudio && this._smoothAudioLevel > 0.14) {
-      targetOpen = Math.max(targetOpen, 1.2 + energy * 1.8);
+    const peak = VISEME_STEP_PEAKS[vis] ?? 0;
+    let step = 0;
+    if (vis === "PBM") {
+      step = 3.0;
+    } else if (vis !== "rest") {
+      const envScale = hasAudio ? (0.48 + 0.68 * energy) : 0.92;
+      step = Math.max(0.6, Math.min(3.0, peak * envScale));
     }
-    targetOpen = Math.max(0, Math.min(7.0, targetOpen));
 
-    const pbm = cur.viseme === "PBM" ? (localU < 0.85 ? 1.0 : 1.0 - (localU - 0.85) / 0.15) : 0;
-    const fv = cur.viseme === "FV" ? (localU < 0.82 ? 1.0 : 1.0 - (localU - 0.82) / 0.18) : 0;
-    if (pbm > 0.35) targetOpen = 0;
+    this.avatar?.setVisemeTarget?.({ viseme: vis, step, active: vis !== "rest" });
 
-    this.avatar?.setMouthTarget?.({
-      open: targetOpen,
-      shape: targetShape,
-      pbm,
-      fv,
-      active: true,
-    });
-
-    // Also maintain viseme weights for telemetry / E2E compatibility
     const weights = {};
-    if (pbm > 0.35) weights.PBM = pbm;
-    else if (fv > 0.35) weights.FV = fv;
-    else if (cur.viseme !== "rest") weights[cur.viseme] = Math.min(1, targetOpen / 5.5);
+    if (vis !== "rest") weights[vis] = Math.min(1, step / 3.0);
     else weights.rest = 1.0;
     this._lastWeights = weights;
     this.avatar?.setVisemeWeights?.(weights);
@@ -396,12 +410,11 @@ export class VisemePlayer {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    this._smoothAudioLevel = 0;
     this._lastWeights = { rest: 1.0 };
     this.avatar?.setSpeechEnergy?.(0);
-    this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
-    if (this.avatar) {
-      this.avatar.setViseme("rest", 1.0);
-    }
+    this.avatar?.setVisemeTarget?.({ viseme: "rest", step: 0, active: false });
+    if (this.avatar) this.avatar.setViseme("rest", 1.0);
     if (onStop) onStop();
   }
 }
