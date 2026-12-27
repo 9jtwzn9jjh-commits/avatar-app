@@ -15,9 +15,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261228b";
+} from "./behavior_director.js?v=20261228c";
 
-const ASSET_VERSION = "20261228b";
+const ASSET_VERSION = "20261228c";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -29,26 +29,26 @@ const EMOTION_MAP = {
   calm:          { base: "calm",     upper: "neutral",      restLower: "rest",            tint: "neutral", roll:  0.000, zoom: 1.000 },
   warm:          { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.012, zoom: 1.004 },
   smile:         { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.012, zoom: 1.004 },
-  friendly:      { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.014, zoom: 1.004 },
+  friendly:      { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.008, zoom: 1.004 },
   confident:     { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.006, zoom: 1.006 },
-  happy:         { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.016, zoom: 1.008 },
-  joy:           { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.018, zoom: 1.008 },
-  excited:       { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.016, zoom: 1.010 },
-  laughter:      { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.018, zoom: 1.010 },
-  thinking:      { base: "thinking", upper: "thinking",     restLower: "thinking_ponder", tint: "serious", roll: -0.014, zoom: 1.012 },
+  happy:         { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.008, zoom: 1.008 },
+  joy:           { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.008, zoom: 1.008 },
+  excited:       { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.008, zoom: 1.010 },
+  laughter:      { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.008, zoom: 1.010 },
+  thinking:      { base: "thinking", upper: "thinking",     restLower: "thinking_ponder", tint: "serious", roll: -0.008, zoom: 1.012 },
   focus:         { base: "thinking", upper: "brow_knit",    restLower: "thinking_ponder", tint: "serious", roll: -0.010, zoom: 1.014 },
   concentration: { base: "thinking", upper: "brow_knit",    restLower: "thinking_ponder", tint: "serious", roll: -0.012, zoom: 1.014 },
   frown:         { base: "thinking", upper: "brow_knit",    restLower: "empathy_soft",    tint: "serious", roll: -0.010, zoom: 1.010 },
-  doubt:         { base: "thinking", upper: "brow_arch",    restLower: "thinking_ponder", tint: "serious", roll: -0.016, zoom: 1.008 },
-  skeptical:     { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.030, zoom: 1.006 },
-  irony:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.032, zoom: 1.006 },
-  playful:       { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.028, zoom: 1.006 },
-  smirk:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.030, zoom: 1.006 },
-  empathy:       { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.036, zoom: 1.014 },
-  compassion:    { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.036, zoom: 1.014 },
-  sad:           { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.032, zoom: 1.010 },
-  concern:       { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.030, zoom: 1.012 },
-  curious:       { base: "surprise", upper: "brow_flash",   restLower: "warm_smile",      tint: "neutral", roll:  0.018, zoom: 1.010 },
+  doubt:         { base: "thinking", upper: "brow_arch",    restLower: "thinking_ponder", tint: "serious", roll: -0.008, zoom: 1.008 },
+  skeptical:     { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.008, zoom: 1.006 },
+  irony:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.008, zoom: 1.006 },
+  playful:       { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.012, zoom: 1.006 },
+  smirk:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.008, zoom: 1.006 },
+  empathy:       { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.008, zoom: 1.014 },
+  compassion:    { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.008, zoom: 1.014 },
+  sad:           { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.008, zoom: 1.010 },
+  concern:       { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.008, zoom: 1.012 },
+  curious:       { base: "surprise", upper: "brow_flash",   restLower: "warm_smile",      tint: "neutral", roll:  0.008, zoom: 1.010 },
   surprise:      { base: "surprise", upper: "surprise",     restLower: "surprise_open",   tint: "neutral", roll:  0.008, zoom: 1.012 },
   surprised:     { base: "surprise", upper: "surprise",     restLower: "surprise_open",   tint: "neutral", roll:  0.008, zoom: 1.012 },
 };
@@ -106,6 +106,7 @@ uniform float u_maxFlowPx;     // 24.0
 
 // Whole-frame subtle posture: zoom, nodYpx, rollRad
 uniform vec3  u_posture;
+uniform float u_breath;
 
 // Per-frame MediaPipe similarity track: (dx, dy, scale, angle) + refCenter (cx, cy)
 uniform vec4  u_track;
@@ -301,14 +302,20 @@ void main() {
   // Convert to virtual portrait pixels (768 x 1344)
   vec2 p = uv * u_imgSize;
 
-  // Apply subtle whole-frame emotion posture (zoom, nodY, gentle tilt around chest/face pivot)
-  vec2 pivot = vec2(384.0, 560.0);
+  // Apply subtle whole-frame posture + coherent living neck/shoulder/chest breathing
+  vec2 pivot = vec2(384.0, 520.0);
   vec2 q = p - pivot;
   float zoom = max(0.95, u_posture.x);
   q /= zoom;
-  q.y -= u_posture.y;
-  float cr = cos(-u_posture.z);
-  float sr = sin(-u_posture.z);
+  // Subtle organic breathing lift in shoulders/chest (y > 640) coupled softly into neck & head
+  float torsoW = smoothstep(560.0, 860.0, p.y);
+  float breathY = u_breath * (1.2 + 3.0 * torsoW);
+  float breathX = 1.0 + u_breath * 0.0045 * torsoW;
+  q.x /= breathX;
+  q.y -= u_posture.y * (1.0 - 0.55 * torsoW) - breathY;
+  float rollAmt = u_posture.z * (1.0 - 0.72 * torsoW);
+  float cr = cos(-rollAmt);
+  float sr = sin(-rollAmt);
   q = vec2(cr * q.x - sr * q.y, sr * q.x + cr * q.y);
   vec2 pVid = q + pivot;
 
@@ -329,7 +336,7 @@ void main() {
     if (uLoc.x > 0.0 && uLoc.x < 1.0 && uLoc.y > 0.0 && uLoc.y < 1.0) {
       vec2 du = (pCan - vec2(384.0, 340.0)) / vec2(168.0, 86.0);
       float ur = length(du);
-      float um = smoothstep(1.0, 0.66, ur) * uAlpha;
+      float um = smoothstep(1.0, 0.46, ur) * uAlpha;
       if (um > 0.002) {
         vec3 uCol = evalUpperFull(uLoc);
         col = mix(col, uCol, um);
@@ -342,10 +349,11 @@ void main() {
   if (lAlpha > 0.004) {
     vec2 lLoc = (pCan - u_lBoxPx.xy) / u_lBoxPx.zw;
     if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
-      vec2 dlo = pCan - vec2(384.0, 562.0);
-      float lry = dlo.y < 0.0 ? 126.0 : 150.0;
-      float lr = length(vec2(dlo.x / 162.0, dlo.y / lry));
-      float lm = smoothstep(1.0, 0.72, lr) * lAlpha;
+      vec2 dlo = pCan - vec2(384.0, 558.0);
+      float lrx = pCan.y < 540.0 ? 134.0 : 144.0;
+      float lry = dlo.y < 0.0 ? 118.0 : 152.0;
+      float lr = length(vec2(dlo.x / lrx, dlo.y / lry));
+      float lm = smoothstep(1.0, 0.44, lr) * lAlpha;
       if (lm > 0.002) {
         vec3 lCol = evalLowerFull(lLoc);
         col = mix(col, lCol, lm);
@@ -503,7 +511,7 @@ export class AvatarController {
 
     const uNames = [
       "u_baseTex", "u_torsoTex", "u_upperTex", "u_upperFlow", "u_lowerTex",
-      "u_canvasSize", "u_imgSize", "u_maxFlowPx", "u_posture", "u_track", "u_refCenter",
+      "u_canvasSize", "u_imgSize", "u_maxFlowPx", "u_posture", "u_breath", "u_track", "u_refCenter",
       "u_uBoxPx", "u_uGrid", "u_uMorph", "u_uState", "u_blink25Idx",
       "u_lBoxPx", "u_lGrid", "u_lRest", "u_lSpeakA", "u_lSpeakB",
     ];
@@ -790,11 +798,13 @@ export class AvatarController {
       this._speechActive = false;
       this._visTarget = "rest";
       this._stepTarget = 0.0;
+      // Immediately release any resting emotion mouth back to relaxed neutral so she NEVER freezes in a grin!
+      this._setRestTarget("rest", 1.85);
       if (prev === "speaking" || prev === "thinking") {
-        // Hold conversational expression briefly, then ease gently back to relaxed listening
-        this._listeningResetTimer = 1.45;
+        // Gently ease upper-face emotion back to relaxed listening after a brief natural beat
+        this._listeningResetTimer = 0.72;
       } else {
-        this._listeningResetTimer = 0.25;
+        this._listeningResetTimer = 0.20;
       }
     }
   }
@@ -845,7 +855,7 @@ export class AvatarController {
     const spec = EMOTION_MAP[key] || EMOTION_MAP.calm;
     const prevEmo = this._curEmotion;
     const speed = transitionSpeed ? clamp(transitionSpeed * 0.35, 1.15, 3.2) : 1.55;
-    if (prevEmo && prevEmo !== spec.base && this.director && Math.random() < 0.45) this.director.triggerBlink();
+    if (prevEmo && prevEmo !== spec.base && this.director && Math.random() < 0.15) this.director.triggerBlink();
 
     this._targetEmotion = spec.base;
     this._curEmotion = spec.base;
@@ -1083,9 +1093,12 @@ export class AvatarController {
       return [restIdx, restIdx, 0.0];
     }
 
-    const seq = this.manifest?.lowerSequences?.[v];
+    const famSeq = this.manifest?.lowerFamilies?.[this._curTint]?.[v];
+    const seq = (Array.isArray(famSeq) && famSeq.length >= 2)
+      ? famSeq
+      : this.manifest?.lowerSequences?.[v];
     if (Array.isArray(seq) && seq.length >= 2) {
-      const norm = Math.pow(clamp(s / 3.0, 0, 1), 0.88);
+      const norm = Math.pow(clamp(s / 3.0, 0, 1), 0.96);
       const pos = norm * (seq.length - 1);
       const i0 = Math.min(seq.length - 1, Math.floor(pos));
       const i1 = Math.min(seq.length - 1, i0 + 1);
@@ -1139,22 +1152,22 @@ export class AvatarController {
       if (this._lowerAction.elapsed >= this._lowerAction.dur) this._lowerAction = null;
     }
 
-    // Speech viseme smoothing: crisp attack, smooth step-by-step jaw close at end of speech!
+    // Smooth, continuous conversational viseme motion (no snapping between distant shapes)
     const isStop = this._visTarget === "PBM" || this._visTarget === "FV";
     const stepRate = this._speechActive
-      ? (this._stepTarget > this._stepCur ? (isStop ? 36.0 : 26.0) : 16.0)
-      : 8.5; // Smooth visible jaw closing through real frames when speech ends
+      ? (this._stepTarget > this._stepCur ? (isStop ? 20.0 : 14.5) : 10.5)
+      : 7.2; // Smooth visible jaw closing through real frames when speech ends
     this._stepCur = lerp(this._stepCur, this._stepTarget, 1.0 - Math.exp(-stepRate * dt));
     if (this._visCur !== this._visTarget && (this._speechActive || this._stepCur < 0.08)) {
       this._visCur = this._visTarget;
     }
     if (this._visBlend < 1.0) {
-      this._visBlend = Math.min(1.0, this._visBlend + 22.0 * dt); // ~45ms crisp direct transition
+      this._visBlend = Math.min(1.0, this._visBlend + 9.5 * dt); // ~105ms smooth continuous crossfade
     }
 
-    // Hold speechBlend high while jaw is still closing, then ease smoothly into emotion resting mouth!
-    const wantSpeak = (this._speechActive || this._stepCur > 0.32) ? 1.0 : 0.0;
-    const sbRate = wantSpeak > this._speechBlend ? 18.0 : 4.4;
+    // Hold speechBlend while jaw closes smoothly, then ease cleanly back to living idle mouth
+    const wantSpeak = (this._speechActive || this._stepCur > 0.22) ? 1.0 : 0.0;
+    const sbRate = wantSpeak > this._speechBlend ? 14.0 : 5.2;
     this._speechBlend = lerp(this._speechBlend, wantSpeak, 1.0 - Math.exp(-sbRate * dt));
 
     // Subtle speech-coupled brow lift on vocal emphasis
@@ -1183,19 +1196,19 @@ export class AvatarController {
     this._speechNodCooldown = Math.max(0, this._speechNodCooldown - dt);
     const eDelta = this._speechEnergy - this._prevSpeechEnergy;
     this._prevSpeechEnergy = this._speechEnergy;
-    if (this._dialogueState === "speaking" && eDelta > 0.16 && this._speechEnergy > 0.36 && this._speechNodCooldown <= 0) {
-      this._nodSpring.vel += clamp(eDelta * 195.0, 22.0, 68.0);
-      this._speechNodCooldown = 0.48 + Math.random() * 0.45;
+    if (this._dialogueState === "speaking" && eDelta > 0.18 && this._speechEnergy > 0.40 && this._speechNodCooldown <= 0) {
+      this._nodSpring.vel += clamp(eDelta * 130.0, 14.0, 42.0);
+      this._speechNodCooldown = 0.75 + Math.random() * 0.65;
     }
 
-    // Integrate damped spring for organic nod micro-impulses
-    const kSpring = 38.0;
-    const cDamp = 9.5;
+    // Integrate damped spring for subtle organic nod micro-impulses
+    const kSpring = 32.0;
+    const cDamp = 9.8;
     const acc = -kSpring * this._nodSpring.pos - cDamp * this._nodSpring.vel;
     this._nodSpring.vel += acc * dt;
-    this._nodSpring.pos = clamp(this._nodSpring.pos + this._nodSpring.vel * dt, -10.0, 18.0);
+    this._nodSpring.pos = clamp(this._nodSpring.pos + this._nodSpring.vel * dt, -5.0, 10.0);
 
-    // Explicit conversational nod (clearly visible on mobile: up to ~22px on 1344px portrait)
+    // Small occasional conversational nod (modest vertical dip, zero sideways drift)
     let nodY = this._nodSpring.pos;
     if (this._nodAnim) {
       this._nodAnim.elapsed += dt;
@@ -1203,15 +1216,14 @@ export class AvatarController {
       if (p >= 1.0) {
         this._nodAnim = null;
       } else {
-        // Asymmetric human nod: quicker dip down, gentler lift back
         const dip = p < 0.42
           ? smoothstep(0.0, 0.42, p)
           : 1.0 - smoothstep(0.42, 1.0, p);
-        nodY += dip * 22.0 * this._nodAnim.strength;
+        nodY += dip * 13.5 * this._nodAnim.strength;
       }
     }
 
-    // Explicit conversational slight head tilt (modest ±2.0–3.2 deg, zero horizontal wandering)
+    // Rare, very slight head tilt (max ~1.0 deg, zero sideways wandering)
     let tiltRoll = 0.0;
     if (this._tiltAnim) {
       this._tiltAnim.elapsed += dt;
@@ -1219,29 +1231,28 @@ export class AvatarController {
       if (p >= 1.0) {
         this._tiltAnim = null;
       } else {
-        const env = smoothstep(0.0, 0.28, p) * (1.0 - smoothstep(0.66, 1.0, p));
-        tiltRoll = env * 0.044 * this._tiltAnim.strength * this._tiltAnim.sign;
+        const env = smoothstep(0.0, 0.30, p) * (1.0 - smoothstep(0.68, 1.0, p));
+        tiltRoll = env * 0.018 * this._tiltAnim.strength * this._tiltAnim.sign;
       }
     }
 
-    // Aperiodic low-frequency living posture drift (updates every 2.4–4.6s, never periodic)
+    // Zero sideways roll drift; only very gentle vertical poise & micro-zoom life
     this._driftTimer -= dt;
     if (this._driftTimer <= 0) {
-      this._driftTimer = 2.4 + Math.random() * 2.2;
-      const spkBoost = this._dialogueState === "speaking" ? 1.35 : 1.0;
-      this._driftTgt.nodY = (Math.random() * 2 - 1) * 7.5 * spkBoost;
-      this._driftTgt.roll = (Math.random() * 2 - 1) * 0.022 * spkBoost;
-      this._driftTgt.zoom = 1.004 + Math.random() * 0.014 * spkBoost;
+      this._driftTimer = 3.2 + Math.random() * 2.8;
+      this._driftTgt.nodY = (Math.random() * 2 - 1) * 2.2;
+      this._driftTgt.roll = 0.0;
+      this._driftTgt.zoom = 1.001 + Math.random() * 0.006;
     }
-    const dRate = 1.15;
+    const dRate = 0.9;
     this._driftCur.nodY = lerp(this._driftCur.nodY, this._driftTgt.nodY, 1.0 - Math.exp(-dRate * dt));
-    this._driftCur.roll = lerp(this._driftCur.roll, this._driftTgt.roll, 1.0 - Math.exp(-dRate * dt));
+    this._driftCur.roll = 0.0;
     this._driftCur.zoom = lerp(this._driftCur.zoom, this._driftTgt.zoom, 1.0 - Math.exp(-dRate * dt));
 
-    const posRate = 3.6;
+    const posRate = 3.2;
     const tgtZoom = this._postureTgt.zoom * this._driftCur.zoom;
-    const tgtRoll = clamp(this._postureTgt.roll + tiltRoll + this._driftCur.roll, -0.075, 0.075);
-    const tgtNodY = clamp(nodY + this._driftCur.nodY, -16.0, 30.0);
+    const tgtRoll = clamp(this._postureTgt.roll + tiltRoll, -0.022, 0.022);
+    const tgtNodY = clamp(nodY + this._driftCur.nodY, -8.0, 16.0);
 
     this._postureCur.zoom = lerp(this._postureCur.zoom, tgtZoom, 1.0 - Math.exp(-posRate * dt));
     this._postureCur.roll = lerp(this._postureCur.roll, tgtRoll, 1.0 - Math.exp(-posRate * dt));
@@ -1320,7 +1331,9 @@ export class AvatarController {
     gl.uniform2f(this._u.u_canvasSize, this.canvas.width, this.canvas.height);
     gl.uniform2f(this._u.u_imgSize, 768.0, 1344.0);
     gl.uniform1f(this._u.u_maxFlowPx, this.manifest.maxFlowPx || 24.0);
+    const breathPhase = Math.sin(this._clock * 1.38) * 0.78 + Math.sin(this._clock * 0.53 + 1.1) * 0.22;
     gl.uniform3f(this._u.u_posture, this._postureCur.zoom, this._postureCur.nodY, this._postureCur.roll);
+    gl.uniform1f(this._u.u_breath, breathPhase);
     gl.uniform4f(this._u.u_track, tr.dx, tr.dy, tr.sc, tr.ang);
     gl.uniform2f(this._u.u_refCenter, refC[0], refC[1]);
 

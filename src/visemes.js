@@ -27,18 +27,18 @@ const LAT_TO_VISEME = {
 
 export const VISEME_STEP_PEAKS = {
   rest: 0.0,
-  PBM:  3.0,
-  A:    3.0,
-  O:    3.0,
-  U:    2.9,
-  E:    2.9,
-  IY:   2.8,
-  FV:   2.7,
-  SHZH: 2.8,
-  SZC:  2.4,
-  TDNL: 2.5,
-  R:    2.5,
-  KGH:  2.6,
+  PBM:  2.8,
+  A:    2.55,
+  O:    2.35,
+  U:    2.15,
+  E:    2.30,
+  IY:   2.20,
+  FV:   2.35,
+  SHZH: 2.20,
+  SZC:  1.95,
+  TDNL: 2.05,
+  R:    2.00,
+  KGH:  2.10,
 };
 
 const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
@@ -367,11 +367,11 @@ export class VisemePlayer {
     }
 
     if (hasAudio) {
-      this._smoothAudioLevel += (audioLevel - this._smoothAudioLevel) * 0.45;
+      this._smoothAudioLevel += (audioLevel - this._smoothAudioLevel) * 0.30;
     } else {
-      this._smoothAudioLevel = 0.72;
+      this._smoothAudioLevel = 0.62;
     }
-    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, this._smoothAudioLevel), 0.52)) : 0.80;
+    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, this._smoothAudioLevel), 0.58)) : 0.72;
     this.avatar?.setSpeechEnergy?.(energy);
 
     let vis = cur.viseme;
@@ -384,10 +384,10 @@ export class VisemePlayer {
     const peak = VISEME_STEP_PEAKS[vis] ?? 0;
     let step = 0;
     if (vis === "PBM") {
-      step = 3.0;
+      step = 2.8;
     } else if (vis !== "rest") {
-      const envScale = hasAudio ? (0.48 + 0.68 * energy) : 0.92;
-      step = Math.max(0.6, Math.min(3.0, peak * envScale));
+      const envScale = hasAudio ? (0.38 + 0.62 * energy) : 0.82;
+      step = Math.max(0.45, Math.min(2.75, peak * envScale));
     }
 
     this.avatar?.setVisemeTarget?.({ viseme: vis, step, active: vis !== "rest" });

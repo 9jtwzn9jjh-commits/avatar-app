@@ -62,8 +62,8 @@ export class BehaviorDirector {
     this.blinkPhase = 0;
     this._blinkTimer = 0;
     this._blinkActive = false;
-    this._blinkDuration = 0.20;
-    this._nextBlinkIn = this._rand(2.0, 4.2);
+    this._blinkDuration = 0.30;
+    this._nextBlinkIn = this._rand(2.8, 5.2);
     this._doubleBlinkPending = false;
 
     // Brief natural glances aside (viewer-anchored ~82% of the time)
@@ -71,8 +71,8 @@ export class BehaviorDirector {
     this.gazeWeight = 0;      // 0..1
     this._glanceTimer = 0;
     this._glanceDuration = 0;
-    this._glancePeak = 0.72;
-    this._nextGlanceIn = this._rand(3.2, 6.0);
+    this._glancePeak = 0.50;
+    this._nextGlanceIn = this._rand(6.5, 10.5);
 
     // Subtle micro-saccade life so eyes never look frozen
     this.microGazeKey = null;
@@ -114,15 +114,15 @@ export class BehaviorDirector {
         this._nextGlanceIn = this._rand(0.35, 0.70);
         this._nextAutoMotionIn = this._rand(0.5, 1.2);
       } else if (next === "listening") {
-        this._nextGlanceIn = this._rand(4.2, 7.5);
-        this._nextAutoMotionIn = this._rand(3.0, 5.5);
-        if (prev === "speaking" && Math.random() < 0.55) {
-          // Natural end-of-utterance blink
-          this._nextBlinkIn = Math.min(this._nextBlinkIn, this._rand(0.25, 0.65));
+        this._nextGlanceIn = this._rand(6.8, 11.5);
+        this._nextAutoMotionIn = this._rand(4.5, 8.0);
+        if (prev === "speaking" && Math.random() < 0.32) {
+          // Gentle natural end-of-utterance blink
+          this._nextBlinkIn = Math.min(this._nextBlinkIn, this._rand(0.35, 0.85));
         }
       } else if (next === "speaking") {
-        this._nextGlanceIn = this._rand(4.2, 7.2);
-        this._nextAutoMotionIn = this._rand(2.0, 3.8);
+        this._nextGlanceIn = this._rand(7.0, 11.5);
+        this._nextAutoMotionIn = this._rand(3.2, 5.8);
       }
     }
   }
@@ -168,7 +168,7 @@ export class BehaviorDirector {
     if (!this._blinkActive) {
       this._blinkActive = true;
       this._blinkTimer = 0;
-      this._blinkDuration = this._rand(0.175, 0.235);
+      this._blinkDuration = this._rand(0.27, 0.35);
     }
   }
 
@@ -197,28 +197,26 @@ export class BehaviorDirector {
         this.blinkPhase = 0;
         if (this._doubleBlinkPending) {
           this._doubleBlinkPending = false;
-          this._nextBlinkIn = this._rand(0.16, 0.26);
+          this._nextBlinkIn = this._rand(0.22, 0.34);
         } else {
-          this._nextBlinkIn = this._rand(2.4, 4.9);
+          this._nextBlinkIn = this._rand(3.2, 6.0);
         }
       } else if (u < 0.36) {
-        // Fast ease-out eyelid close (~65-80ms)
-        const t = u / 0.36;
-        this.blinkPhase = 1.0 - (1.0 - t) * (1.0 - t);
-      } else if (u < 0.48) {
-        // Brief natural closed hold (~22-28ms)
+        // Soft natural eyelid close (~100-120ms)
+        this.blinkPhase = smooth01(u / 0.36);
+      } else if (u < 0.50) {
+        // Soft closed dwell (~38-48ms)
         this.blinkPhase = 1.0;
       } else {
-        // Smooth, slightly slower open (~95-120ms)
-        const t = (u - 0.48) / 0.52;
-        this.blinkPhase = 1.0 - smooth01(t);
+        // Gentle, relaxed eyelid open (~140-175ms)
+        this.blinkPhase = 1.0 - smooth01((u - 0.50) / 0.50);
       }
     } else {
       this.blinkPhase = 0;
       this._nextBlinkIn -= dt;
       if (this._nextBlinkIn <= 0) {
         this.triggerBlink();
-        if (Math.random() < 0.16) this._doubleBlinkPending = true;
+        if (Math.random() < 0.05) this._doubleBlinkPending = true;
       }
     }
 
@@ -244,16 +242,16 @@ export class BehaviorDirector {
           this.triggerGlance({ key: k, duration: this._rand(0.55, 0.85), peak: 0.74 });
           this._nextGlanceIn = this._rand(2.8, 4.6);
         } else if (this.dialogueState === "speaking" && isSpeaking) {
-          // Occasional brief thoughtful glance while formulating a point, returning quickly to viewer
+          // Rare brief thoughtful glance, returning smoothly to viewer eye contact (~90% viewer lock)
           const keys = ["gaze_left", "gaze_right", "gaze_up"];
           const pick = keys[Math.floor(Math.random() * keys.length)];
-          this.triggerGlance({ key: pick, duration: this._rand(0.44, 0.68), peak: this._rand(0.50, 0.66) });
-          this._nextGlanceIn = this._rand(4.8, 8.0);
+          this.triggerGlance({ key: pick, duration: this._rand(0.52, 0.78), peak: this._rand(0.40, 0.54) });
+          this._nextGlanceIn = this._rand(7.5, 12.0);
         } else if (this.dialogueState === "listening" || this.dialogueState === "idle") {
           const keys = ["gaze_left", "gaze_right", "gaze_down", "gaze_up"];
           const pick = keys[Math.floor(Math.random() * keys.length)];
-          this.triggerGlance({ key: pick, duration: this._rand(0.46, 0.72), peak: this._rand(0.52, 0.68) });
-          this._nextGlanceIn = this._rand(4.8, 8.4);
+          this.triggerGlance({ key: pick, duration: this._rand(0.54, 0.80), peak: this._rand(0.42, 0.55) });
+          this._nextGlanceIn = this._rand(7.5, 12.5);
         } else {
           this._nextGlanceIn = this._rand(4.5, 7.5);
         }
@@ -299,29 +297,24 @@ export class BehaviorDirector {
       }
     }
 
-    // 5. Modest, visible, non-periodic conversational head nods & tilts
-    if (this.idleEnabled && !hasMotionAction && this._sinceCue > 1.4) {
+    // 5. Small occasional vertical nods & rare very slight tilts (zero sideways head wandering!)
+    if (this.idleEnabled && !hasMotionAction && this._sinceCue > 1.8) {
       this._nextAutoMotionIn -= dt;
       if (this._nextAutoMotionIn <= 0) {
         if (this.dialogueState === "speaking" && isSpeaking) {
-          this._nextAutoMotionIn = this._rand(2.4, 4.4);
-          if (Math.random() < 0.62) {
-            return { id: "head.nod", options: { source: "auto", strength: this._rand(0.52, 0.78), duration: this._rand(0.44, 0.60) } };
+          this._nextAutoMotionIn = this._rand(3.2, 5.8);
+          if (Math.random() < 0.80) {
+            return { id: "head.nod", options: { source: "auto", strength: this._rand(0.38, 0.60), duration: this._rand(0.48, 0.66) } };
           }
           this._tiltSign = -this._tiltSign;
-          return { id: "head.tilt", options: { source: "auto", strength: this._rand(0.48, 0.72), sign: this._tiltSign, duration: this._rand(1.1, 1.8) } };
+          return { id: "head.tilt", options: { source: "auto", strength: this._rand(0.26, 0.40), sign: this._tiltSign, duration: this._rand(1.5, 2.2) } };
         }
         if (this.dialogueState === "thinking") {
-          this._nextAutoMotionIn = this._rand(2.4, 4.2);
-          this._tiltSign = -this._tiltSign;
-          return { id: "head.tilt", options: { source: "auto", strength: this._rand(0.55, 0.75), sign: this._tiltSign, duration: this._rand(1.4, 2.2) } };
+          this._nextAutoMotionIn = this._rand(4.5, 7.5);
+          return { id: "head.tilt", options: { source: "auto", strength: this._rand(0.32, 0.46), sign: -1, duration: this._rand(1.8, 2.6) } };
         }
-        this._nextAutoMotionIn = this._rand(3.8, 6.8);
-        if (Math.random() < 0.55) {
-          this._tiltSign = -this._tiltSign;
-          return { id: "head.tilt", options: { source: "auto", strength: this._rand(0.36, 0.55), sign: this._tiltSign, duration: this._rand(1.5, 2.4) } };
-        }
-        return { id: "head.nod", options: { source: "auto", strength: this._rand(0.38, 0.54), duration: this._rand(0.55, 0.72) } };
+        this._nextAutoMotionIn = this._rand(6.0, 10.5);
+        return { id: "head.nod", options: { source: "auto", strength: this._rand(0.28, 0.42), duration: this._rand(0.60, 0.82) } };
       }
     }
 
