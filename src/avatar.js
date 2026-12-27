@@ -13,9 +13,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261227k";
+} from "./behavior_director.js?v=20261227l";
 
-const ASSET_VERSION = "20261227k";
+const ASSET_VERSION = "20261227l";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -1299,19 +1299,28 @@ export class AvatarController {
       if (this._winkAction.t >= this._winkAction.dur) this._winkAction = null;
     }
 
-    // 3. Smooth continuous 2D speech mouth grid parameters (fast natural attack ~45ms, smooth release ~90ms)
-    const openRate = this._mouthTarget.open > this._mouthCur.open ? 24.0 : 14.0;
-    const shapeRate = 18.0;
-    const consRate = 28.0;
-    this._mouthCur.open += (this._mouthTarget.open - this._mouthCur.open) * (1 - Math.exp(-openRate * dt));
-    this._mouthCur.shape += (this._mouthTarget.shape - this._mouthCur.shape) * (1 - Math.exp(-shapeRate * dt));
+    // 3. Snappy continuous 2D speech mouth tracking (visible syllable rhythm, full vowel peaks & PBM closures!)
+    // Carry active emotion subtly into the speaking mouth shape (empathy: less smiley, irony: slightly wry, happy: warm)
+    let emoShapeBias = 0;
+    let emoOpenScale = 1.0;
+    if (this._curEmotion === "empathy") { emoShapeBias = -0.55; emoOpenScale = 0.90; }
+    else if (this._curEmotion === "irony") { emoShapeBias = 0.30; emoOpenScale = 0.95; }
+    else if (this._curEmotion === "happy") { emoShapeBias = 0.30; }
+    const targetOpenAdj = clamp(this._mouthTarget.open * emoOpenScale, 0, 4.0);
+    const targetShapeAdj = clamp(this._mouthTarget.shape + emoShapeBias, 0, 4.0);
+
+    const openRate = targetOpenAdj > this._mouthCur.open ? 40.0 : 28.0;
+    const shapeRate = 32.0;
+    const consRate = 48.0;
+    this._mouthCur.open += (targetOpenAdj - this._mouthCur.open) * (1 - Math.exp(-openRate * dt));
+    this._mouthCur.shape += (targetShapeAdj - this._mouthCur.shape) * (1 - Math.exp(-shapeRate * dt));
     this._mouthCur.pbm += (this._mouthTarget.pbm - this._mouthCur.pbm) * (1 - Math.exp(-consRate * dt));
     this._mouthCur.fv += (this._mouthTarget.fv - this._mouthCur.fv) * (1 - Math.exp(-consRate * dt));
 
     // Smoothly glide between out-of-speech expression mouth (0) and 2D speech grid (1)
     const speechActive = this._mouthTarget.active || this._mouthCur.open > 0.08 || this._mouthCur.pbm > 0.1 || this._mouthCur.fv > 0.1;
     const sbTarget = speechActive ? 1.0 : 0.0;
-    const sbRate = speechActive ? 16.0 : 8.5;
+    const sbRate = speechActive ? 24.0 : 10.5;
     this._speechBlend += (sbTarget - this._speechBlend) * (1 - Math.exp(-sbRate * dt));
 
     // Legacy viseme weights smoothing
@@ -1324,8 +1333,10 @@ export class AvatarController {
     const isSpeaking = this._dialogueState === "speaking" || speechActive;
     this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-9.0 * dt));
     const browTarget =
-      isSpeaking && !this._upperAction && this._curEmotion !== "thinking" && this._curEmotion !== "empathy"
-        ? clamp((this._speechEnergySmooth - 0.18) * 0.42, 0, 0.30)
+      isSpeaking && !this._upperAction &&
+      this._curEmotion !== "thinking" && this._curEmotion !== "empathy" &&
+      this._curEmotion !== "irony" && this._curEmotion !== "surprise"
+        ? clamp((this._speechEnergySmooth - 0.18) * 0.38, 0, 0.26)
         : 0;
     this._speechBrowSmooth += (browTarget - this._speechBrowSmooth) * (1 - Math.exp(-7.5 * dt));
 

@@ -210,10 +210,44 @@ export class SpeechManager {
     return el;
   }
 
-  async _decodeEnvelope(arrayBuffer) {
-    if (typeof window === "undefined" || !arrayBuffer || arrayBuffer.byteLength < 64) return null;
+  _encodeTrimmedWav(audioBuffer, startSample, endSample) {
+    const ch = audioBuffer.getChannelData(0);
+    const len = Math.max(1, endSample - startSample);
+    const sr = audioBuffer.sampleRate || 24000;
+    const buf = new ArrayBuffer(44 + len * 2);
+    const dv = new DataView(buf);
+    const ws = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+    ws(0, "RIFF");
+    dv.setUint32(4, 36 + len * 2, true);
+    ws(8, "WAVE");
+    ws(12, "fmt ");
+    dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);
+    dv.setUint16(22, 1, true);
+    dv.setUint32(24, sr, true);
+    dv.setUint32(28, sr * 2, true);
+    dv.setUint16(32, 2, true);
+    dv.setUint16(34, 16, true);
+    ws(36, "data");
+    dv.setUint32(40, len * 2, true);
+    let off = 44;
+    for (let i = startSample; i < endSample; i++) {
+      const v = Math.max(-1, Math.min(1, ch[i]));
+      dv.setInt16(off, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+      off += 2;
+    }
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  async _decodeAndTrim(arrayBuffer, mimeType) {
+    const fallbackBlob = new Blob([arrayBuffer], { type: mimeType || "audio/mpeg" });
+    if (typeof window === "undefined" || !arrayBuffer || arrayBuffer.byteLength < 64) {
+      return { blobUrl: URL.createObjectURL(fallbackBlob), envelope: null, audioWindow: null };
+    }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
+    if (!AudioCtx) {
+      return { blobUrl: URL.createObjectURL(fallbackBlob), envelope: null, audioWindow: null };
+    }
     try {
       if (!this._decodeCtx) {
         this._decodeCtx = new AudioCtx();
@@ -221,14 +255,46 @@ export class SpeechManager {
       const copy = arrayBuffer.slice(0);
       const decoded = await new Promise((resolve, reject) => {
         const res = this._decodeCtx.decodeAudioData(copy, resolve, reject);
-        if (res && typeof res.then === "function") {
-          res.then(resolve, reject);
-        }
+        if (res && typeof res.then === "function") res.then(resolve, reject);
       });
-      return computeEnvelopeFromAudioBuffer(decoded, ENVELOPE_FPS);
+      const ch = decoded.getChannelData(0);
+      const sr = decoded.sampleRate || 24000;
+      const total = ch.length;
+      const thresh = 0.018;
+      let first = 0;
+      while (first < total && Math.abs(ch[first]) < thresh) first++;
+      let last = total - 1;
+      while (last > first && Math.abs(ch[last]) < thresh) last--;
+
+      const leadPad = Math.round(sr * 0.025);
+      const trailPad = Math.round(sr * 0.045);
+      const trimStart = Math.max(0, first - leadPad);
+      const trimEnd = Math.min(total, last + trailPad);
+      const trimmedLen = trimEnd - trimStart;
+
+      let blobUrl;
+      let envBuffer = decoded;
+      if (first < last && trimmedLen > sr * 0.15 && (total - trimmedLen) > sr * 0.12) {
+        const wavBlob = this._encodeTrimmedWav(decoded, trimStart, trimEnd);
+        blobUrl = URL.createObjectURL(wavBlob);
+        const sub = ch.subarray(trimStart, trimEnd);
+        envBuffer = { sampleRate: sr, length: sub.length, duration: sub.length / sr, getChannelData: () => sub };
+      } else {
+        blobUrl = URL.createObjectURL(fallbackBlob);
+      }
+
+      const envelope = computeEnvelopeFromAudioBuffer(envBuffer, ENVELOPE_FPS);
+      const audioWindow = computeEnvelopeWindow(envelope, ENVELOPE_FPS);
+      return { blobUrl, envelope, audioWindow };
     } catch (_) {
-      return null;
+      return { blobUrl: URL.createObjectURL(fallbackBlob), envelope: null, audioWindow: null };
     }
+  }
+
+  async _decodeEnvelope(arrayBuffer) {
+    const r = await this._decodeAndTrim(arrayBuffer, "audio/mpeg");
+    try { URL.revokeObjectURL(r.blobUrl); } catch (_) {}
+    return r.envelope;
   }
 
   _cacheKey(providerId, voiceId, text) {
@@ -715,9 +781,7 @@ export class SpeechManager {
         const arrayBuffer = await resp.arrayBuffer();
         if (!arrayBuffer || arrayBuffer.byteLength < 64) return false;
         const mimeType = resp.headers.get("content-type") || "audio/mpeg";
-        const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: mimeType }));
-        const envelope = await this._decodeEnvelope(arrayBuffer);
-        const audioWindow = computeEnvelopeWindow(envelope, ENVELOPE_FPS);
+        const { blobUrl, envelope, audioWindow } = await this._decodeAndTrim(arrayBuffer, mimeType);
         this._putCache(cacheKey, { blobUrl, envelope, envelopeFps: ENVELOPE_FPS, audioWindow });
         return true;
       } catch (_) {
@@ -744,10 +808,22 @@ export class SpeechManager {
     const token = ++this._speakToken;
     this._clearTimers();
 
-    // Instant replay path: if audio is already cached, call play() synchronously inside the tap!
+    // Instant replay path: if audio is already cached, play immediately!
     if (this._audioCache.has(cacheKey)) {
       const cached = this._audioCache.get(cacheKey);
       return await this._playAudioEntry(cached, token, { onStart, onEnd, onError, textLength: clean.length });
+    }
+
+    // Reuse an in-flight prefetch instead of firing a duplicate TTS request!
+    if (this._prefetchInFlight.has(cacheKey)) {
+      try {
+        await this._prefetchInFlight.get(cacheKey);
+      } catch (_) {}
+      if (token !== this._speakToken) return { ok: false, reason: "cancelled" };
+      if (this._audioCache.has(cacheKey)) {
+        const cached = this._audioCache.get(cacheKey);
+        return await this._playAudioEntry(cached, token, { onStart, onEnd, onError, textLength: clean.length });
+      }
     }
 
     const abortCtrl = new AbortController();
@@ -791,17 +867,11 @@ export class SpeechManager {
     }
 
     const mimeType = resp.headers.get("content-type") || "audio/mpeg";
-    const blob = new Blob([arrayBuffer], { type: mimeType });
-    const blobUrl = URL.createObjectURL(blob);
-
-    // Decode loudness envelope separately without routing <audio> through AudioContext
-    const envelope = await this._decodeEnvelope(arrayBuffer);
+    const { blobUrl, envelope, audioWindow } = await this._decodeAndTrim(arrayBuffer, mimeType);
     if (token !== this._speakToken) {
       try { URL.revokeObjectURL(blobUrl); } catch (_) {}
       return { ok: false, reason: "cancelled" };
     }
-
-    const audioWindow = computeEnvelopeWindow(envelope, ENVELOPE_FPS);
     const entry = { blobUrl, envelope, envelopeFps: ENVELOPE_FPS, audioWindow };
     this._putCache(cacheKey, entry);
 

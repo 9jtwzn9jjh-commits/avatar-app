@@ -35,17 +35,17 @@ const LAT_TO_VISEME = {
 export const VISEME_TARGETS = {
   rest: { open: 0.0, shape: 2.0, pbm: 0, fv: 0 },
   PBM:  { open: 0.0, shape: 2.0, pbm: 1, fv: 0 },
-  FV:   { open: 0.3, shape: 2.3, pbm: 0, fv: 1 },
-  A:    { open: 3.3, shape: 2.0, pbm: 0, fv: 0 },
-  O:    { open: 2.7, shape: 1.0, pbm: 0, fv: 0 },
-  U:    { open: 1.8, shape: 0.2, pbm: 0, fv: 0 },
-  E:    { open: 2.5, shape: 3.6, pbm: 0, fv: 0 },
-  IY:   { open: 1.7, shape: 3.9, pbm: 0, fv: 0 },
-  SHZH: { open: 1.6, shape: 0.6, pbm: 0, fv: 0 },
-  SZC:  { open: 1.2, shape: 3.2, pbm: 0, fv: 0 },
-  TDNL: { open: 1.7, shape: 2.8, pbm: 0, fv: 0 },
-  R:    { open: 1.9, shape: 1.8, pbm: 0, fv: 0 },
-  KGH:  { open: 2.2, shape: 2.0, pbm: 0, fv: 0 },
+  FV:   { open: 0.25, shape: 2.4, pbm: 0, fv: 1 },
+  A:    { open: 4.0, shape: 2.0, pbm: 0, fv: 0 },
+  O:    { open: 3.6, shape: 0.30, pbm: 0, fv: 0 },
+  U:    { open: 2.8, shape: 0.0, pbm: 0, fv: 0 },
+  E:    { open: 3.25, shape: 3.85, pbm: 0, fv: 0 },
+  IY:   { open: 2.45, shape: 4.0, pbm: 0, fv: 0 },
+  SHZH: { open: 1.25, shape: 0.35, pbm: 0, fv: 0 },
+  SZC:  { open: 0.90, shape: 3.4, pbm: 0, fv: 0 },
+  TDNL: { open: 1.20, shape: 2.7, pbm: 0, fv: 0 },
+  R:    { open: 1.45, shape: 1.8, pbm: 0, fv: 0 },
+  KGH:  { open: 1.55, shape: 2.0, pbm: 0, fv: 0 },
 };
 
 const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
@@ -325,32 +325,31 @@ export class VisemePlayer {
       return;
     }
 
-    // Speech-calibrated loudness curve (moderate conversational range, never gaping!)
-    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, audioLevel), 0.70)) : 0.68;
+    // Expressive syllable-rhythmic loudness curve using the full 0..4 grid range!
+    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, audioLevel), 0.55)) : 0.78;
     this.avatar?.setSpeechEnergy?.(energy);
 
-    // Coarticulated lookahead blend between current & next phoneme (smooth liquid glide!)
+    // Crisp coarticulation: hold each phoneme's true peak for 75% of its slot so vowels & closures read clearly!
     const tCur = VISEME_TARGETS[cur.viseme] || VISEME_TARGETS.rest;
     const tNext = next ? (VISEME_TARGETS[next.viseme] || VISEME_TARGETS.rest) : VISEME_TARGETS.rest;
-    const coartBlend = localU > 0.55 ? (localU - 0.55) / 0.45 : 0;
+    const coartBlend = localU > 0.75 ? (localU - 0.75) / 0.25 : 0;
     const sBlend = coartBlend * coartBlend * (3 - 2 * coartBlend);
 
-    // Shape glides continuously toward next phoneme (coarticulation!)
-    const targetShape = tCur.shape + (tNext.shape - tCur.shape) * (sBlend * 0.65);
+    const targetShape = tCur.shape + (tNext.shape - tCur.shape) * (sBlend * 0.42);
 
-    // Openness driven by both phoneme target AND live audio RMS envelope
-    const audioOpenBoost = hasAudio ? (0.42 + 0.78 * energy) : 0.85;
-    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.45)) * audioOpenBoost;
+    // Openness driven by both phoneme target AND live syllable audio RMS envelope
+    const audioOpenBoost = hasAudio ? (0.34 + 0.96 * energy) : 0.94;
+    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.28)) * audioOpenBoost;
 
-    // Audible audio during a brief punctuation/space slot -> gentle coarticulated opening
-    if (cur.viseme === "rest" && hasAudio && audioLevel > 0.14) {
-      targetOpen = Math.max(targetOpen, 0.7 + energy * 1.1);
+    // Audible audio during a brief punctuation/space slot -> crisp syllable opening
+    if (cur.viseme === "rest" && hasAudio && audioLevel > 0.12) {
+      targetOpen = Math.max(targetOpen, 0.9 + energy * 1.4);
     }
-    targetOpen = Math.max(0, Math.min(3.85, targetOpen));
+    targetOpen = Math.max(0, Math.min(4.0, targetOpen));
 
-    const pbm = cur.viseme === "PBM" ? (localU < 0.78 ? 1.0 : 1.0 - (localU - 0.78) / 0.22) : 0;
-    const fv = cur.viseme === "FV" ? (localU < 0.78 ? 1.0 : 1.0 - (localU - 0.78) / 0.22) : 0;
-    if (pbm > 0.4) targetOpen *= (1 - pbm);
+    const pbm = cur.viseme === "PBM" ? (localU < 0.85 ? 1.0 : 1.0 - (localU - 0.85) / 0.15) : 0;
+    const fv = cur.viseme === "FV" ? (localU < 0.82 ? 1.0 : 1.0 - (localU - 0.82) / 0.18) : 0;
+    if (pbm > 0.35) targetOpen = 0;
 
     this.avatar?.setMouthTarget?.({
       open: targetOpen,

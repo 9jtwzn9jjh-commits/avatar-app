@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227k";
-import { VisemePlayer } from "./visemes.js?v=20261227k";
+import { AvatarController } from "./avatar.js?v=20261227l";
+import { VisemePlayer } from "./visemes.js?v=20261227l";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227k";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227k";
+} from "./expressions.js?v=20261227l";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227l";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,7 +20,7 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227k";
+} from "./llm.js?v=20261227l";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/jess_v4";
@@ -478,6 +478,25 @@ function interruptAssistant({ fromBargeIn = false } = {}) {
   }
 }
 
+function prefetchUpcomingSentences() {
+  if (!shouldUseProviderTts() || !speechQueue.length) return;
+  if (!activePrefetchAbort || activePrefetchAbort.signal.aborted) {
+    activePrefetchAbort = new AbortController();
+  }
+  const count = Math.min(2, speechQueue.length);
+  for (let i = 0; i < count; i++) {
+    const nextClean = stripStreamingEmotionTags(speechQueue[i]?.cleanText || "");
+    if (!nextClean) continue;
+    speech.prefetchProviderTTS(nextClean, {
+      providerId: settings.provider,
+      apiKey: activeApiKey(),
+      xaiVoice: settings.xaiVoice,
+      openaiVoice: settings.openaiVoice,
+      signal: activePrefetchAbort.signal,
+    });
+  }
+}
+
 function applyEmotionAndActionCue(cue) {
   if (!cue || !avatar) return;
   if (cue.emotion) {
@@ -514,22 +533,8 @@ async function speakSingleSentence(parsed, myToken) {
     applyEmotionAndActionCue(cue);
   };
 
-  // Prefetch next sentence in queue while this one plays (zero inter-sentence gap)
-  if (speechQueue.length > 0 && shouldUseProviderTts()) {
-    const nextItem = speechQueue[0];
-    const nextClean = stripStreamingEmotionTags(nextItem?.cleanText || "");
-    if (nextClean) {
-      activePrefetchAbort?.abort();
-      activePrefetchAbort = new AbortController();
-      speech.prefetchProviderTTS(nextClean, {
-        providerId: settings.provider,
-        apiKey: activeApiKey(),
-        xaiVoice: settings.xaiVoice,
-        openaiVoice: settings.openaiVoice,
-        signal: activePrefetchAbort.signal,
-      });
-    }
-  }
+  // Prefetch upcoming sentences immediately so inter-sentence gap stays ~0.2-0.4s
+  prefetchUpcomingSentences();
 
   if (settings.muted) {
     // Visual-only lip-sync when speaker is muted
@@ -558,6 +563,8 @@ async function speakSingleSentence(parsed, myToken) {
       openaiVoice: settings.openaiVoice,
       onStart: (audioEl) => {
         if (myToken !== turnToken) return;
+        window.__sentenceTimings = window.__sentenceTimings || [];
+        window.__sentenceTimings.push({ ev: 'start', tMs: Math.round(performance.now()), text: cleanText.slice(0, 28), dur: +(audioEl?.duration || 0).toFixed(3) });
         hideBlockedAudioPrompt();
         visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
           emotionCues: cues,
@@ -566,6 +573,8 @@ async function speakSingleSentence(parsed, myToken) {
         });
       },
       onEnd: () => {
+        window.__sentenceTimings = window.__sentenceTimings || [];
+        window.__sentenceTimings.push({ ev: 'end', tMs: Math.round(performance.now()), text: cleanText.slice(0, 28) });
         if (myToken === turnToken) {
           visemePlayer?.stop();
         }
@@ -653,6 +662,9 @@ async function drainSpeechQueue(myToken) {
       if (speechQueue.length > 0) {
         const nextParsed = speechQueue.shift();
         await speakSingleSentence(nextParsed, myToken);
+        if (myToken === turnToken && speechQueue.length > 0) {
+          await new Promise((r) => setTimeout(r, 180));
+        }
         continue;
       }
       if (streamFinished) break;
@@ -741,6 +753,7 @@ async function runAssistantTurn(userText, { existingToken = null } = {}) {
         const completed = splitter.pushFullRaw(fullRaw);
         if (completed.length) {
           for (const sent of completed) speechQueue.push(sent);
+          prefetchUpcomingSentences();
           drainSpeechQueue(myToken);
         }
       },
