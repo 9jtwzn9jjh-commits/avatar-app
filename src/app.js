@@ -1,14 +1,28 @@
-import { AvatarController } from "./avatar.js";
-import { VisemePlayer, buildVisemeTimeline } from "./visemes.js";
+import { AvatarController } from "./avatar.js?v=20261227b";
+import { VisemePlayer, buildVisemeTimeline } from "./visemes.js?v=20261227b";
 import {
   EMOTION_LABELS_RU,
   buildSystemPrompt,
   inferRussianEmotion,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js";
-import { SpeechManager, VoiceInputManager } from "./speech.js";
-import { PROVIDERS, loadSettings, saveSettings, sendChatCompletion } from "./llm.js";
+} from "./expressions.js?v=20261227b";
+import { SpeechManager, VoiceInputManager } from "./speech.js?v=20261227b";
+import {
+  OPENAI_FEMALE_VOICES,
+  PROVIDERS,
+  XAI_FEMALE_VOICES,
+  cleanApiKey,
+  detectProviderFromKey,
+  loadSettings,
+  saveSettings,
+  sendChatCompletion,
+  testConnection,
+} from "./llm.js?v=20261227b";
+
+// Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
+export const AVATAR_MODEL_URL = "./assets/ict_head.glb";
+export const AVATAR_EXPRESSIONS_URL = "./data/expressions.json";
 
 const DEMO_SAMPLES = {
   greet:
@@ -42,6 +56,8 @@ const els = {
   chatInput: document.getElementById("chat-input"),
   micBtn: document.getElementById("mic-btn"),
   sendBtn: document.getElementById("send-btn"),
+  iconSend: document.getElementById("icon-send"),
+  iconStop: document.getElementById("icon-stop"),
   modal: document.getElementById("settings-modal"),
   settingsClose: document.getElementById("settings-close"),
   providerSelect: document.getElementById("provider-select"),
@@ -50,7 +66,14 @@ const els = {
   customUrlInput: document.getElementById("custom-url-input"),
   apiKeyInput: document.getElementById("api-key-input"),
   toggleKeyBtn: document.getElementById("toggle-key-btn"),
+  detectedProviderHint: document.getElementById("detected-provider-hint"),
   modelInput: document.getElementById("model-input"),
+  testConnBtn: document.getElementById("test-conn-btn"),
+  connStatus: document.getElementById("conn-status"),
+  ttsModeSelect: document.getElementById("tts-mode-select"),
+  ttsModeHint: document.getElementById("tts-mode-hint"),
+  providerVoiceField: document.getElementById("provider-voice-field"),
+  providerVoiceSelect: document.getElementById("provider-voice-select"),
   voiceSelect: document.getElementById("voice-select"),
   testVoiceBtn: document.getElementById("test-voice-btn"),
   clearKeyBtn: document.getElementById("clear-key-btn"),
@@ -71,8 +94,10 @@ let typingTimer = null;
 let idleResetTimer = null;
 let toastTimer = null;
 let currentAbortController = null;
+let testAbortController = null;
+let activeSpeakSession = 0;
 
-function showToast(msg, ms = 3200) {
+function showToast(msg, ms = 3600) {
   els.toast.textContent = msg;
   els.toast.classList.remove("hidden");
   clearTimeout(toastTimer);
@@ -80,7 +105,7 @@ function showToast(msg, ms = 3200) {
 }
 
 function getActiveApiKey() {
-  return (settings.apiKeys?.[settings.provider] || "").trim();
+  return cleanApiKey(settings.apiKeys?.[settings.provider] || "");
 }
 
 function isLiveApiMode() {
@@ -103,6 +128,14 @@ function scheduleIdleReturn(delayMs = 2600) {
   }, delayMs);
 }
 
+function setBusyUI(busy) {
+  isBusy = busy;
+  els.sendBtn.classList.toggle("stop-mode", busy);
+  els.sendBtn.setAttribute("aria-label", busy ? "Остановить" : "Отправить");
+  els.iconSend.classList.toggle("hidden", busy);
+  els.iconStop.classList.toggle("hidden", !busy);
+}
+
 function updateModeUI() {
   const live = isLiveApiMode();
   const prov = PROVIDERS[settings.provider] || PROVIDERS.xai;
@@ -111,7 +144,7 @@ function updateModeUI() {
   els.demoChips.classList.toggle("hidden", live);
   els.chatInput.placeholder = live
     ? "Напишите сообщение…"
-    : "Напишите фразу — аватар произнесёт её…";
+    : "Введите фразу для озвучки…";
 }
 
 function updateMuteUI() {
@@ -119,17 +152,74 @@ function updateMuteUI() {
   els.iconSoundOff.classList.toggle("hidden", !speech.muted);
 }
 
-function appendMessage(role, text) {
+function appendMessage(role, text, { rawForReplay = null } = {}) {
   const div = document.createElement("div");
   div.className = `msg ${role}`;
-  div.textContent = text;
+
+  if (role === "assistant") {
+    const textSpan = document.createElement("span");
+    textSpan.className = "msg-text";
+    textSpan.textContent = text;
+    div.appendChild(textSpan);
+
+    if (rawForReplay) {
+      attachReplayButton(div, rawForReplay);
+    }
+  } else {
+    div.textContent = text;
+  }
+
   els.messages.appendChild(div);
   els.messages.scrollTop = els.messages.scrollHeight;
   return div;
 }
 
-function speakAndAnimate(rawReply, { isUserEcho = false } = {}) {
+function attachReplayButton(msgEl, rawReply) {
+  if (msgEl.querySelector(".msg-replay-btn")) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "msg-replay-btn";
+  btn.title = "Озвучить ещё раз";
+  btn.setAttribute("aria-label", "Озвучить ещё раз");
+  btn.textContent = "🔊";
+  btn.addEventListener("click", () => {
+    speech.unlock();
+    if (speech.muted) {
+      speech.setMuted(false);
+      settings.muted = false;
+      saveSettings(settings);
+      updateMuteUI();
+    }
+    speakAndAnimate(rawReply);
+  });
+  msgEl.appendChild(btn);
+}
+
+function shouldUseProviderTts(overrideProviderId = null, overrideApiKey = null) {
+  if (speech.muted) return false;
+  const mode = settings.ttsMode || "auto";
+  if (mode === "browser") return false;
+  const provId = overrideProviderId || settings.provider;
+  const key = cleanApiKey(overrideApiKey !== null ? overrideApiKey : getActiveApiKey());
+  return Boolean(key && (provId === "xai" || provId === "openai"));
+}
+
+/**
+ * Speak text with provider neural female Russian TTS (when available) or browser SpeechSynthesis,
+ * driving live 3D visemes and facial expressions.
+ */
+async function speakAndAnimate(
+  rawReply,
+  {
+    isUserEcho = false,
+    providerId = null,
+    apiKey = null,
+    xaiVoice = null,
+    openaiVoice = null,
+  } = {}
+) {
   clearTimeout(idleResetTimer);
+  const session = ++activeSpeakSession;
   speech.cancel();
   visemePlayer?.stop();
 
@@ -137,38 +227,89 @@ function speakAndAnimate(rawReply, { isUserEcho = false } = {}) {
   const cleanText = parsed.cleanText;
   if (!cleanText) return parsed;
 
-  // Apply opening emotion immediately
   setAvatarEmotion(parsed.primaryEmotion, 1.0, { speed: 8.5, nod: !isUserEcho });
 
   const onFinish = () => {
+    if (session !== activeSpeakSession) return;
     visemePlayer?.stop();
     scheduleIdleReturn(2200);
   };
 
+  // Muted mode: animate visemes silently without TTS
+  if (speech.muted) {
+    visemePlayer?.start(cleanText, {
+      rate: speech.rate,
+      emotionCues: parsed.cues,
+      onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
+      onComplete: onFinish,
+    });
+    return parsed;
+  }
+
+  // 1. Try provider neural female Russian TTS (xAI / OpenAI) with real audio lip-sync
+  const activeProv = providerId || settings.provider;
+  const activeKey = cleanApiKey(apiKey !== null ? apiKey : getActiveApiKey());
+  if (shouldUseProviderTts(activeProv, activeKey)) {
+    const prevPill = els.emotionPill.textContent;
+    els.emotionPill.textContent = "Озвучка…";
+    const ttsRes = await speech.speakWithProviderTTS(cleanText, {
+      providerId: activeProv,
+      apiKey: activeKey,
+      xaiVoice: xaiVoice || settings.xaiVoice || "ara",
+      openaiVoice: openaiVoice || settings.openaiVoice || "nova",
+      onStart: (audioEl) => {
+        if (session !== activeSpeakSession) return;
+        els.emotionPill.textContent = EMOTION_LABELS_RU[parsed.primaryEmotion] || prevPill;
+        visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
+          emotionCues: parsed.cues,
+          onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
+          onComplete: onFinish,
+        });
+      },
+      onEnd: onFinish,
+      onError: (errMsg) => {
+        if (session === activeSpeakSession && errMsg) showToast(errMsg, 4000);
+      },
+    });
+
+    if (session !== activeSpeakSession) return parsed;
+    if (ttsRes.ok) {
+      return parsed;
+    }
+    // Restore pill before browser fallback
+    els.emotionPill.textContent = EMOTION_LABELS_RU[parsed.primaryEmotion] || prevPill;
+    if (ttsRes.reason === "autoplay_blocked") {
+      showToast("Браузер заблокировал звук — нажмите 🔊 на ответе, чтобы прослушать.", 4500);
+    }
+  }
+
+  // 2. Browser SpeechSynthesis fallback (mobile-safe chunking + watchdogs)
   if (visemePlayer) {
     visemePlayer.start(cleanText, {
       rate: speech.rate,
       emotionCues: parsed.cues,
-      onEmotionCue: (cue) => {
-        setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod });
-      },
+      onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
       onComplete: onFinish,
     });
   }
 
-  const startedTts = speech.speak(cleanText, {
+  const browserRes = speech.speakBrowser(cleanText, {
     onBoundary: (charIndex) => {
-      visemePlayer?.syncToCharIndex(charIndex);
+      if (session === activeSpeakSession) visemePlayer?.syncToCharIndex(charIndex);
     },
     onEnd: onFinish,
-    onError: () => {
-      // Keep viseme timer running even if TTS fails
+    onError: (msg) => {
+      if (session !== activeSpeakSession) return;
       visemePlayer?.setExternalEndControlled(false);
+      if (msg) showToast(msg, 4600);
     },
   });
 
-  if (startedTts && visemePlayer) {
-    // Let speechSynthesis onend stop visemes, with a safety timeout slightly past estimated duration
+  if (browserRes.warning) {
+    showToast(browserRes.warning, 4200);
+  }
+
+  if (browserRes.started && visemePlayer) {
     visemePlayer.setExternalEndControlled(true);
   }
 
@@ -179,37 +320,40 @@ async function handleUserMessage(text) {
   const trimmed = (text || "").trim();
   if (!trimmed || isBusy) return;
 
+  // Unlock mobile audio/speechSynthesis synchronously on user submit
+  speech.unlock();
+
   els.chatInput.value = "";
   appendMessage("user", trimmed);
 
   if (!isLiveApiMode()) {
-    // Demo mode: avatar speaks whatever text the user typed with matching emotion
     const emo = inferRussianEmotion(trimmed, "warm");
     speakAndAnimate(`[emotion:${emo}] ${trimmed}`, { isUserEcho: true });
     return;
   }
 
   // Live API dialogue mode
-  isBusy = true;
-  els.sendBtn.disabled = true;
+  setBusyUI(true);
   speech.cancel();
   visemePlayer?.stop();
 
-  // Thinking expression + occasional brief thoughtful glance
   setAvatarEmotion("thinking", 1.0, { speed: 6.5 });
   avatar?.glance({ yaw: 0.13, pitch: 0.04, duration: 0.42 });
 
   conversation.push({ role: "user", content: trimmed });
-  // Keep recent context compact
   const recentMessages = conversation.slice(-14);
 
-  const botEl = appendMessage("assistant", "…");
+  const provId = settings.provider;
+  const provLabel = (PROVIDERS[provId] || PROVIDERS.xai).label;
+  const botEl = appendMessage("assistant", `Думаю (${provLabel})…`);
+  botEl.classList.add("thinking");
+  const botTextSpan = botEl.querySelector(".msg-text");
+
   let firstTokenSeen = false;
   currentAbortController = new AbortController();
 
   try {
-    const provId = settings.provider;
-    const rawFull = await sendChatCompletion({
+    const res = await sendChatCompletion({
       providerId: provId,
       apiKey: getActiveApiKey(),
       model: settings.models[provId] || PROVIDERS[provId]?.defaultModel,
@@ -217,9 +361,15 @@ async function handleUserMessage(text) {
       messages: recentMessages,
       systemPrompt: buildSystemPrompt(),
       signal: currentAbortController.signal,
+      onModelFallback: (newModel) => {
+        settings.models[provId] = newModel;
+        saveSettings(settings);
+        showToast(`Модель переключена на доступную: ${newModel}`, 3600);
+      },
       onToken: (_delta, fullSoFar) => {
+        botEl.classList.remove("thinking");
         const display = stripStreamingEmotionTags(fullSoFar);
-        botEl.textContent = display || "…";
+        botTextSpan.textContent = display || "…";
         els.messages.scrollTop = els.messages.scrollHeight;
         if (!firstTokenSeen) {
           firstTokenSeen = true;
@@ -231,37 +381,74 @@ async function handleUserMessage(text) {
       },
     });
 
+    botEl.classList.remove("thinking");
+    const rawFull = res.text || "";
     const parsed = parseEmotionReply(rawFull);
     const cleanText = parsed.cleanText || "…";
-    botEl.textContent = cleanText;
+    botTextSpan.textContent = cleanText;
+    attachReplayButton(botEl, rawFull || cleanText);
     els.messages.scrollTop = els.messages.scrollHeight;
     conversation.push({ role: "assistant", content: cleanText });
 
-    speakAndAnimate(rawFull);
+    // Release busy state before speaking so user can interrupt or send next message
+    setBusyUI(false);
+    currentAbortController = null;
+
+    await speakAndAnimate(rawFull || cleanText);
   } catch (err) {
-    conversation.pop(); // remove failed user turn from history
+    conversation.pop();
     botEl.remove();
+    setBusyUI(false);
+    currentAbortController = null;
     if (err?.name !== "AbortError") {
       appendMessage("error", err?.message || "Произошла ошибка при запросе к API.");
       setAvatarEmotion("apologetic", 0.9, { speed: 7.0 });
       scheduleIdleReturn(3000);
+    } else {
+      setAvatarEmotion("warm", 0.6, { speed: 5.0 });
     }
-  } finally {
-    isBusy = false;
-    els.sendBtn.disabled = false;
-    currentAbortController = null;
   }
 }
 
 // --- Settings Modal ---
-function renderProviderFields(provId) {
+function setConnStatus(type, text) {
+  if (!text) {
+    els.connStatus.className = "conn-status hidden";
+    els.connStatus.textContent = "";
+    return;
+  }
+  els.connStatus.className = `conn-status ${type}`;
+  els.connStatus.textContent = text;
+}
+
+function renderProviderVoiceOptions(provId) {
+  const show = (provId === "xai" || provId === "openai") && els.ttsModeSelect.value !== "browser";
+  els.providerVoiceField.classList.toggle("hidden", !show);
+  if (!show) return;
+
+  const list = provId === "openai" ? OPENAI_FEMALE_VOICES : XAI_FEMALE_VOICES;
+  const selected = provId === "openai" ? settings.openaiVoice : settings.xaiVoice;
+  els.providerVoiceSelect.innerHTML = "";
+  for (const item of list) {
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    opt.textContent = item.label;
+    if (item.id === selected) opt.selected = true;
+    els.providerVoiceSelect.appendChild(opt);
+  }
+}
+
+function renderProviderFields(provId, { keepTypedKey = false } = {}) {
   const prov = PROVIDERS[provId] || PROVIDERS.xai;
   els.corsNote.textContent = prov.corsNote;
   els.apiKeyInput.placeholder = prov.keyPlaceholder;
-  els.apiKeyInput.value = settings.apiKeys[provId] || "";
+  if (!keepTypedKey) {
+    els.apiKeyInput.value = settings.apiKeys[provId] || "";
+  }
   els.modelInput.value = settings.models[provId] || prov.defaultModel;
   els.customUrlField.classList.toggle("hidden", provId !== "custom");
   els.customUrlInput.value = settings.customBaseUrl || "";
+  renderProviderVoiceOptions(provId);
 }
 
 function populateVoiceList(voices, selectedURI) {
@@ -269,7 +456,7 @@ function populateVoiceList(voices, selectedURI) {
   if (!voices.length) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "Системные голоса не обнаружены";
+    opt.textContent = "Системный голос по умолчанию (ru-RU)";
     els.voiceSelect.appendChild(opt);
     return;
   }
@@ -282,15 +469,52 @@ function populateVoiceList(voices, selectedURI) {
   }
 }
 
+function applyModalToSettings() {
+  const rawKey = cleanApiKey(els.apiKeyInput.value);
+  let provId = els.providerSelect.value;
+
+  // Auto-detect provider if user pasted a known prefix without changing dropdown
+  const detected = detectProviderFromKey(rawKey);
+  if (detected && provId !== "custom" && detected !== provId) {
+    provId = detected;
+    els.providerSelect.value = provId;
+  }
+
+  settings.provider = provId;
+  settings.apiKeys[provId] = rawKey;
+  settings.models[provId] = els.modelInput.value.trim() || PROVIDERS[provId].defaultModel;
+  if (provId === "custom") {
+    settings.customBaseUrl = els.customUrlInput.value.trim();
+  }
+  settings.ttsMode = els.ttsModeSelect.value === "browser" ? "browser" : "auto";
+  if (provId === "xai" && els.providerVoiceSelect.value) {
+    settings.xaiVoice = els.providerVoiceSelect.value;
+  } else if (provId === "openai" && els.providerVoiceSelect.value) {
+    settings.openaiVoice = els.providerVoiceSelect.value;
+  }
+  settings.voiceURI = els.voiceSelect.value;
+  speech.setVoiceURI(settings.voiceURI);
+  saveSettings(settings);
+  updateModeUI();
+  return provId;
+}
+
 function openSettings() {
   els.providerSelect.value = settings.provider;
+  els.ttsModeSelect.value = settings.ttsMode || "auto";
   renderProviderFields(settings.provider);
   els.apiKeyInput.type = "password";
   els.toggleKeyBtn.textContent = "Показать";
+  els.detectedProviderHint.classList.add("hidden");
+  setConnStatus("", "");
   els.modal.classList.remove("hidden");
 }
 
 function closeSettings() {
+  if (testAbortController) {
+    try { testAbortController.abort(); } catch (_) {}
+    testAbortController = null;
+  }
   els.modal.classList.add("hidden");
 }
 
@@ -319,6 +543,10 @@ const voiceInput = new VoiceInputManager({
 // --- Event Listeners ---
 els.chatForm.addEventListener("submit", (e) => {
   e.preventDefault();
+  if (isBusy) {
+    if (currentAbortController) currentAbortController.abort();
+    return;
+  }
   handleUserMessage(els.chatInput.value);
 });
 
@@ -336,17 +564,19 @@ els.chatInput.addEventListener("input", () => {
 });
 
 els.micBtn.addEventListener("click", () => {
+  speech.unlock();
   voiceInput.toggle();
 });
 
 els.demoChips.addEventListener("click", (e) => {
   const btn = e.target.closest(".chip");
   if (!btn || isBusy) return;
+  speech.unlock();
   const key = btn.dataset.sample;
   const sample = DEMO_SAMPLES[key];
   if (!sample) return;
   const parsed = parseEmotionReply(sample);
-  appendMessage("assistant", parsed.cleanText);
+  appendMessage("assistant", parsed.cleanText, { rawForReplay: sample });
   speakAndAnimate(sample);
 });
 
@@ -355,7 +585,7 @@ els.muteBtn.addEventListener("click", () => {
   settings.muted = speech.muted;
   saveSettings(settings);
   updateMuteUI();
-  showToast(speech.muted ? "Звук выключен (мимика активна)" : "Звук включён", 1800);
+  showToast(speech.muted ? "Звук выключен (мимика активна)" : "Звук включён", 2000);
 });
 
 els.settingsBtn.addEventListener("click", openSettings);
@@ -366,7 +596,26 @@ els.modal.addEventListener("click", (e) => {
 });
 
 els.providerSelect.addEventListener("change", () => {
+  els.detectedProviderHint.classList.add("hidden");
+  setConnStatus("", "");
   renderProviderFields(els.providerSelect.value);
+});
+
+els.ttsModeSelect.addEventListener("change", () => {
+  renderProviderVoiceOptions(els.providerSelect.value);
+});
+
+els.apiKeyInput.addEventListener("input", () => {
+  const cleaned = cleanApiKey(els.apiKeyInput.value);
+  const detected = detectProviderFromKey(cleaned);
+  if (detected && els.providerSelect.value !== "custom" && detected !== els.providerSelect.value) {
+    els.providerSelect.value = detected;
+    renderProviderFields(detected, { keepTypedKey: true });
+    els.detectedProviderHint.textContent = `Автоопределён провайдер: ${PROVIDERS[detected].label}`;
+    els.detectedProviderHint.classList.remove("hidden");
+  } else if (!cleaned) {
+    els.detectedProviderHint.classList.add("hidden");
+  }
 });
 
 els.toggleKeyBtn.addEventListener("click", () => {
@@ -375,32 +624,82 @@ els.toggleKeyBtn.addEventListener("click", () => {
   els.toggleKeyBtn.textContent = isPwd ? "Скрыть" : "Показать";
 });
 
+els.testConnBtn.addEventListener("click", async () => {
+  speech.unlock();
+  const key = cleanApiKey(els.apiKeyInput.value);
+  els.apiKeyInput.value = key;
+  const provId = els.providerSelect.value;
+  if (!key) {
+    setConnStatus("error", "Сначала вставьте API-ключ.");
+    return;
+  }
+
+  if (testAbortController) {
+    try { testAbortController.abort(); } catch (_) {}
+  }
+  testAbortController = new AbortController();
+
+  els.testConnBtn.disabled = true;
+  setConnStatus("", `Проверяю подключение к ${PROVIDERS[provId].label}…`);
+
+  const result = await testConnection({
+    providerId: provId,
+    apiKey: key,
+    model: els.modelInput.value.trim() || PROVIDERS[provId].defaultModel,
+    customBaseUrl: els.customUrlInput.value.trim(),
+    signal: testAbortController.signal,
+  });
+
+  els.testConnBtn.disabled = false;
+  testAbortController = null;
+
+  if (result.ok) {
+    els.modelInput.value = result.model;
+    applyModalToSettings();
+    const extra = result.fellBackTo ? ` (модель автоматически изменена на ${result.fellBackTo})` : "";
+    setConnStatus(
+      "ok",
+      `Подключение работает! Модель: ${result.model}, ответ за ${result.latencyMs} мс${extra}. Настройки сохранены.`
+    );
+  } else {
+    setConnStatus("error", result.error);
+  }
+});
+
 els.testVoiceBtn.addEventListener("click", () => {
+  speech.unlock();
+  if (speech.muted) {
+    speech.setMuted(false);
+    settings.muted = false;
+    saveSettings(settings);
+    updateMuteUI();
+  }
   speech.setVoiceURI(els.voiceSelect.value);
-  speakAndAnimate("[emotion:warm] Привет! Вот так звучит выбранный голос. [emotion:smile] Как тебе мимика?");
+  const provId = els.providerSelect.value;
+  const key = cleanApiKey(els.apiKeyInput.value);
+  const xaiV = provId === "xai" ? els.providerVoiceSelect.value : settings.xaiVoice;
+  const oaiV = provId === "openai" ? els.providerVoiceSelect.value : settings.openaiVoice;
+  settings.ttsMode = els.ttsModeSelect.value === "browser" ? "browser" : "auto";
+  speakAndAnimate(
+    "[emotion:warm] Привет! Вот так звучит мой голос. [emotion:smile] Как тебе мимика?",
+    { providerId: provId, apiKey: key, xaiVoice: xaiV, openaiVoice: oaiV }
+  );
 });
 
 els.clearKeyBtn.addEventListener("click", () => {
   const provId = els.providerSelect.value;
   settings.apiKeys[provId] = "";
   els.apiKeyInput.value = "";
+  els.detectedProviderHint.classList.add("hidden");
+  setConnStatus("", "");
   saveSettings(settings);
   updateModeUI();
   showToast("API-ключ удалён. Включён демо-режим.");
 });
 
 els.saveSettingsBtn.addEventListener("click", () => {
-  const provId = els.providerSelect.value;
-  settings.provider = provId;
-  settings.apiKeys[provId] = els.apiKeyInput.value.trim();
-  settings.models[provId] = els.modelInput.value.trim() || PROVIDERS[provId].defaultModel;
-  if (provId === "custom") {
-    settings.customBaseUrl = els.customUrlInput.value.trim();
-  }
-  settings.voiceURI = els.voiceSelect.value;
-  speech.setVoiceURI(settings.voiceURI);
-  saveSettings(settings);
-  updateModeUI();
+  speech.unlock();
+  const provId = applyModalToSettings();
   closeSettings();
   showToast(
     isLiveApiMode()
@@ -410,10 +709,10 @@ els.saveSettingsBtn.addEventListener("click", () => {
 });
 
 speech.onVoicesChanged(populateVoiceList);
+populateVoiceList(speech.voices, speech.selectedVoiceURI);
 updateModeUI();
 updateMuteUI();
 
-// Pause rendering when tab is hidden (saves mobile battery)
 document.addEventListener("visibilitychange", () => {
   if (!avatar) return;
   if (document.hidden) avatar.stopLiveLoop();
@@ -433,7 +732,7 @@ async function initAvatar() {
       pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
     });
 
-    await avatar.load("./assets/ict_head.glb", "./data/expressions.json", (progress) => {
+    await avatar.load(AVATAR_MODEL_URL, AVATAR_EXPRESSIONS_URL, (progress) => {
       const pct = Math.max(12, Math.round(progress * 100));
       els.loadingFill.style.width = `${pct}%`;
       els.loadingText.textContent = `Загрузка модели: ${pct}%`;
@@ -467,10 +766,10 @@ async function initAvatar() {
   }
 }
 
-// Expose helpers for automated testing & diagnostics
 window.__avatarApp = {
   getAvatar: () => avatar,
   getDebugState: () => avatar?.getDebugState() || null,
+  getSettings: () => ({ ...settings }),
   isLiveApiMode,
   parseEmotionReply,
   buildVisemeTimeline,
