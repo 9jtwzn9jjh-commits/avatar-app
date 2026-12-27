@@ -1,9 +1,10 @@
 /**
- * Russian text-to-viseme mapping & real-time audio-aligned lip-sync driver (v3.0).
- * - Drives crisp, single-mouth opaque LivePortrait visemes (zero double mouth!)
- * - Speech-calibrated loudness mapping so normal Russian speech articulates clearly
- * - Resilient to iOS Safari audioEl.duration NaN/0 and missing audioWindow
- * - Feeds speech audio energy into AvatarController for subtle conversational head emphasis
+ * Russian text-to-viseme mapping & continuous coarticulated audio-aligned lip-sync driver (v4.0).
+ * - Drives continuous 2D speech parameters (openness 0..4, shape 0..4, pbm 0..1, fv 0..1)
+ *   for 60 FPS GPU optical-flow morphing with jaw/chin/cheek motion.
+ * - Lookahead coarticulation blends smoothly between neighboring phonemes (zero sprite cuts!).
+ * - Moderate conversational amplitude (no gaping A or fish-mouth O).
+ * - Feeds smoothed speech energy & syllable emphasis to AvatarController for upper-face life & phrasing nods.
  */
 
 export const CYR_TO_VISEME = {
@@ -22,34 +23,45 @@ export const CYR_TO_VISEME = {
 };
 
 const LAT_TO_VISEME = {
-  a: "A",
-  o: "O",
-  u: "U", w: "U",
-  e: "E",
-  i: "IY", y: "IY",
-  p: "PBM", b: "PBM", m: "PBM",
-  f: "FV", v: "FV",
+  a: "A", o: "O", u: "U", w: "U", e: "E", i: "IY", y: "IY",
+  p: "PBM", b: "PBM", m: "PBM", f: "FV", v: "FV",
   s: "SZC", z: "SZC", c: "SZC", x: "SZC",
   t: "TDNL", d: "TDNL", n: "TDNL", l: "TDNL",
-  r: "R",
-  k: "KGH", g: "KGH", h: "KGH", q: "KGH",
-  j: "SHZH",
+  r: "R", k: "KGH", g: "KGH", h: "KGH", q: "KGH", j: "SHZH",
+};
+
+// Coarticulated targets in our 5x5 parametric grid:
+// open: 0 (closed) .. 4 (moderate stressed vowel), shape: 0 (round U) .. 1 (soft O) .. 2 (neutral A) .. 3 (TDNL) .. 4 (spread E/IY)
+export const VISEME_TARGETS = {
+  rest: { open: 0.0, shape: 2.0, pbm: 0, fv: 0 },
+  PBM:  { open: 0.0, shape: 2.0, pbm: 1, fv: 0 },
+  FV:   { open: 0.3, shape: 2.3, pbm: 0, fv: 1 },
+  A:    { open: 3.3, shape: 2.0, pbm: 0, fv: 0 },
+  O:    { open: 2.7, shape: 1.0, pbm: 0, fv: 0 },
+  U:    { open: 1.8, shape: 0.2, pbm: 0, fv: 0 },
+  E:    { open: 2.5, shape: 3.6, pbm: 0, fv: 0 },
+  IY:   { open: 1.7, shape: 3.9, pbm: 0, fv: 0 },
+  SHZH: { open: 1.6, shape: 0.6, pbm: 0, fv: 0 },
+  SZC:  { open: 1.2, shape: 3.2, pbm: 0, fv: 0 },
+  TDNL: { open: 1.7, shape: 2.8, pbm: 0, fv: 0 },
+  R:    { open: 1.9, shape: 1.8, pbm: 0, fv: 0 },
+  KGH:  { open: 2.2, shape: 2.0, pbm: 0, fv: 0 },
 };
 
 const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
 
 function charDurationUnit(ch, viseme) {
   if (viseme) {
-    if (viseme === "PBM") return 1.05;
-    if (viseme === "FV") return 0.92;
+    if (viseme === "PBM") return 1.02;
+    if (viseme === "FV") return 0.90;
     if (VOWELS.has(viseme)) return 1.48;
-    if (viseme === "SHZH" || viseme === "SZC") return 0.92;
+    if (viseme === "SHZH" || viseme === "SZC") return 0.90;
     if (viseme === "R") return 0.78;
     return 0.72;
   }
   if (ch === "," || ch === ";" || ch === ":" || ch === "—") return 1.9;
   if (ch === "." || ch === "!" || ch === "?" || ch === "…") return 2.5;
-  if (ch === " " || ch === "\n") return 0.36;
+  if (ch === " " || ch === "\n") return 0.34;
   return 0;
 }
 
@@ -131,6 +143,8 @@ export class VisemePlayer {
     this._hasBoundarySync = false;
     this._lastWeights = {};
     this._externalEndControlled = false;
+    this._startWithAudioCount = 0;
+    this._audioTicks = 0;
   }
 
   get isPlaying() {
@@ -170,8 +184,7 @@ export class VisemePlayer {
   }
 
   /**
-   * Drive visemes synced to a real playing HTMLAudioElement + decoded RMS envelope.
-   * Resilient on iOS Safari even if audioEl.duration is initially NaN or decodeAudioData returned null.
+   * Drive continuous coarticulated mouth parameters synced to a real playing HTMLAudioElement + decoded RMS envelope.
    */
   startWithAudio(
     text,
@@ -180,6 +193,7 @@ export class VisemePlayer {
     { emotionCues = [], onEmotionCue = null, onComplete = null, onStop = null, audioWindow = null } = {}
   ) {
     this.stop();
+    this._startWithAudioCount++;
     this._timeline = buildVisemeTimeline(text, 1.0);
     this._emotionCues = emotionCues;
     this._onEmotionCue = onEmotionCue;
@@ -192,6 +206,7 @@ export class VisemePlayer {
 
     const tick = (nowMs) => {
       if (!this._playing) return;
+      this._audioTicks++;
 
       const rawDur = audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0.12
         ? audioEl.duration
@@ -215,11 +230,11 @@ export class VisemePlayer {
       let level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
       if (audioEl && (audioEl.paused || audioEl.ended)) level = 0;
 
-      // Before speech starts or after speech finishes -> cleanly close mouth
       if (curTime < winStart - 0.04 || curTime > winEnd + 0.06) {
         this._lastWeights = { rest: 1.0 };
         this.avatar?.setSpeechEnergy?.(0);
-        this.avatar?.setViseme("rest", 1.0);
+        this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
+        this.avatar?.setViseme?.("rest", 1.0);
       } else {
         const activeSpan = Math.max(0.15, winEnd - winStart);
         const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
@@ -299,46 +314,60 @@ export class VisemePlayer {
       }
     }
 
-    const weights = {};
     const hasAudio = typeof audioLevel === "number" && Number.isFinite(audioLevel);
 
-    // True silence/pause in real audio -> cleanly close mouth to natural rest
+    // True silence/pause in real audio -> smoothly close mouth to rest
     if (hasAudio && audioLevel < 0.025) {
-      weights.rest = 1.0;
+      this._lastWeights = { rest: 1.0 };
       this.avatar?.setSpeechEnergy?.(0);
-      this._lastWeights = weights;
-      this.avatar?.setVisemeWeights(weights);
+      this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
+      this.avatar?.setVisemeWeights?.({ rest: 1.0 });
       return;
     }
 
-    // Speech-calibrated loudness curve: normal speech clearly articulates (0.62..1.0), loud vowels hit 1.0
-    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, audioLevel), 0.65)) : 0.72;
+    // Speech-calibrated loudness curve (moderate conversational range, never gaping!)
+    const energy = hasAudio ? Math.min(1.0, Math.pow(Math.max(0, audioLevel), 0.70)) : 0.68;
     this.avatar?.setSpeechEnergy?.(energy);
-    const energyScale = hasAudio ? Math.min(1.05, 0.56 + 0.54 * energy) : 0.86;
 
-    const activeVis =
-      next && next.viseme !== cur.viseme && localU > 0.82
-        ? next.viseme
-        : cur.viseme;
+    // Coarticulated lookahead blend between current & next phoneme (smooth liquid glide!)
+    const tCur = VISEME_TARGETS[cur.viseme] || VISEME_TARGETS.rest;
+    const tNext = next ? (VISEME_TARGETS[next.viseme] || VISEME_TARGETS.rest) : VISEME_TARGETS.rest;
+    const coartBlend = localU > 0.55 ? (localU - 0.55) / 0.45 : 0;
+    const sBlend = coartBlend * coartBlend * (3 - 2 * coartBlend);
 
-    if (activeVis === "PBM") {
-      weights.PBM = 1.0;
-    } else if (activeVis === "FV") {
-      weights.FV = 1.0;
-    } else if (activeVis !== "rest") {
-      // Smooth syllable envelope so A/O/E/U step cleanly through intermediate stages
-      const env = localU < 0.15 ? 0.55 + 0.45 * (localU / 0.15) : localU > 0.85 ? 0.65 : 1.0;
-      const baseGain = VOWELS.has(activeVis) ? 0.98 : 0.90;
-      weights[activeVis] = Math.min(1.0, baseGain * energyScale * env);
-    } else if (hasAudio && audioLevel > 0.16) {
-      // Audible sound during a short space/punctuation -> gentle co-articulated opening
-      weights.TDNL = Math.min(0.65, 0.35 + energy * 0.45);
-    } else {
-      weights.rest = 1.0;
+    // Shape glides continuously toward next phoneme (coarticulation!)
+    const targetShape = tCur.shape + (tNext.shape - tCur.shape) * (sBlend * 0.65);
+
+    // Openness driven by both phoneme target AND live audio RMS envelope
+    const audioOpenBoost = hasAudio ? (0.42 + 0.78 * energy) : 0.85;
+    let targetOpen = (tCur.open + (tNext.open - tCur.open) * (sBlend * 0.45)) * audioOpenBoost;
+
+    // Audible audio during a brief punctuation/space slot -> gentle coarticulated opening
+    if (cur.viseme === "rest" && hasAudio && audioLevel > 0.14) {
+      targetOpen = Math.max(targetOpen, 0.7 + energy * 1.1);
     }
+    targetOpen = Math.max(0, Math.min(3.85, targetOpen));
 
+    const pbm = cur.viseme === "PBM" ? (localU < 0.78 ? 1.0 : 1.0 - (localU - 0.78) / 0.22) : 0;
+    const fv = cur.viseme === "FV" ? (localU < 0.78 ? 1.0 : 1.0 - (localU - 0.78) / 0.22) : 0;
+    if (pbm > 0.4) targetOpen *= (1 - pbm);
+
+    this.avatar?.setMouthTarget?.({
+      open: targetOpen,
+      shape: targetShape,
+      pbm,
+      fv,
+      active: true,
+    });
+
+    // Also maintain viseme weights for telemetry / E2E compatibility
+    const weights = {};
+    if (pbm > 0.35) weights.PBM = pbm;
+    else if (fv > 0.35) weights.FV = fv;
+    else if (cur.viseme !== "rest") weights[cur.viseme] = Math.min(1, targetOpen / 3.2);
+    else weights.rest = 1.0;
     this._lastWeights = weights;
-    this.avatar?.setVisemeWeights(weights);
+    this.avatar?.setVisemeWeights?.(weights);
   }
 
   stop() {
@@ -354,6 +383,7 @@ export class VisemePlayer {
     }
     this._lastWeights = { rest: 1.0 };
     this.avatar?.setSpeechEnergy?.(0);
+    this.avatar?.setMouthTarget?.({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
     if (this.avatar) {
       this.avatar.setViseme("rest", 1.0);
     }

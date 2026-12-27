@@ -1,10 +1,11 @@
 /**
- * JESS Dense LivePortrait Zero-Ghosting Avatar Engine (v3.0)
- * - Every displayed frame is a single coherent LivePortrait neural face (ZERO alpha-crossfade ghosting!)
- * - 6 curated natural emotions x 5 real LivePortrait neural steps (0..5) — NO Joker grin, NO angry thinking grimace
- * - 20 crisp Russian visemes packed into 1 WebP atlas, drawn 100% opaque — ZERO double mouth, ZERO blurry lips
- * - 4-step monotonic blinks + subtle 2-step gaze + wink packed into 1 WebP atlas, drawn 100% opaque
- * - Dirty-flag GPU texture upload + critically-damped spring physics for silky 60 FPS on iPhone Safari
+ * JESS 60 FPS GPU Optical-Flow Morphing Avatar Engine (v4.0)
+ * - Continuous 60 FPS articulation via 5x5 parametric mouth grid (openness x width/rounding) + PBM/FV
+ *   with WebGL DIS optical-flow morphing across lips, jaw, chin, and cheeks (ZERO sprite cuts, ZERO ghosting!)
+ * - Direct A -> B GPU optical-flow emotion & card-action transitions (ZERO dip through neutral, ZERO choppy steps!)
+ * - Composable Upper-Face (22 LivePortrait keyframes) & Lower-Face (35 LivePortrait keyframes)
+ * - Speech-coupled upper-face brow/eye life + natural phrasing head motion on critically-damped springs
+ * - 100% GPU rendering (ZERO Canvas2D per-frame compositing, ZERO per-frame texImage2D uploads), 635 KB total
  */
 
 import {
@@ -12,83 +13,81 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261227i";
+} from "./behavior_director.js?v=20261227j";
 
-const ASSET_VERSION = "20261227i";
-
-const BASE_EMOTIONS = ["calm", "warm", "happy", "thinking", "empathy", "irony", "surprise"];
+const ASSET_VERSION = "20261227j";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
 ];
 
-// Map every semantic emotion tag to our 6 curated natural v3 tracks (steps 0..5)
+// Composable Upper + Lower mappings for every semantic emotion tag
 const EMOTION_MAP = {
-  neutral:       { base: "calm",     step: 0 },
-  calm:          { base: "calm",     step: 0 },
-  warm:          { base: "warm",     step: 4 },
-  smile:         { base: "warm",     step: 5 },
-  friendly:      { base: "warm",     step: 4 },
-  confident:     { base: "warm",     step: 3 },
-  happy:         { base: "happy",    step: 4 },
-  joy:           { base: "happy",    step: 5 },
-  excited:       { base: "happy",    step: 5 },
-  laughter:      { base: "happy",    step: 5 },
-  thinking:      { base: "thinking", step: 3 },
-  focus:         { base: "thinking", step: 3 },
-  concentration: { base: "thinking", step: 3 },
-  frown:         { base: "thinking", step: 4 },
-  doubt:         { base: "thinking", step: 3 },
-  skeptical:     { base: "irony",    step: 4 },
-  irony:         { base: "irony",    step: 4 },
-  playful:       { base: "irony",    step: 4 },
-  empathy:       { base: "empathy",  step: 4 },
-  apologetic:    { base: "empathy",  step: 4 },
-  interest:      { base: "surprise", step: 2 },
-  curious:       { base: "surprise", step: 2 },
-  surprise:      { base: "surprise", step: 4 },
+  neutral:       { base: "calm",     upper: "neutral",  lower: "m_0_2" },
+  calm:          { base: "calm",     upper: "neutral",  lower: "m_0_2" },
+  warm:          { base: "warm",     upper: "warm",     lower: "smile_polite" },
+  smile:         { base: "warm",     upper: "warm",     lower: "smile_polite" },
+  friendly:      { base: "warm",     upper: "warm",     lower: "smile_polite" },
+  confident:     { base: "warm",     upper: "warm",     lower: "smile_polite" },
+  happy:         { base: "happy",    upper: "happy",    lower: "smile_genuine" },
+  joy:           { base: "happy",    upper: "happy",    lower: "smile_genuine" },
+  excited:       { base: "happy",    upper: "happy",    lower: "smile_genuine" },
+  laughter:      { base: "happy",    upper: "happy",    lower: "smile_genuine" },
+  thinking:      { base: "thinking", upper: "thinking", lower: "mouth_ponder" },
+  focus:         { base: "thinking", upper: "brow_knit",lower: "mouth_press" },
+  concentration: { base: "thinking", upper: "brow_knit",lower: "mouth_ponder" },
+  frown:         { base: "thinking", upper: "brow_knit",lower: "mouth_concern" },
+  doubt:         { base: "thinking", upper: "brow_arch",lower: "mouth_doubt" },
+  skeptical:     { base: "irony",    upper: "irony",    lower: "smile_corner" },
+  irony:         { base: "irony",    upper: "irony",    lower: "smile_corner" },
+  playful:       { base: "irony",    upper: "irony",    lower: "smile_corner" },
+  empathy:       { base: "empathy",  upper: "empathy",  lower: "mouth_concern" },
+  apologetic:    { base: "empathy",  upper: "brow_concern", lower: "mouth_concern" },
+  interest:      { base: "surprise", upper: "brow_flash", lower: "m_0_2" },
+  curious:       { base: "surprise", upper: "brow_arch", lower: "m_0_2" },
+  surprise:      { base: "surprise", upper: "surprise", lower: "mouth_surprise" },
 };
 
-// Map card actions (01-35) to tasteful, natural v3 emotion/eye pulses
+// Composable Card Actions (01-35) — distinct upper & lower states that combine with emotion & speech!
 const FACIAL_ACTION_MAP = {
-  "brow.flash":     { kind: "emo", emo: "surprise", step: 3, dur: 0.75 },
-  "brow.arch":      { kind: "emo", emo: "irony",    step: 3, dur: 1.05 },
-  "brow.knit":      { kind: "emo", emo: "thinking", step: 3, dur: 1.05 },
-  "brow.concern":   { kind: "emo", emo: "empathy",  step: 4, dur: 1.25 },
-  "brow.puzzle":    { kind: "emo", emo: "thinking", step: 4, dur: 1.15 },
-  "eyes.open":      { kind: "emo", emo: "surprise", step: 3, dur: 0.90 },
-  "eyes.inspect":   { kind: "emo", emo: "thinking", step: 3, dur: 1.10 },
-  "eyes.soft":      { kind: "emo", emo: "empathy",  step: 3, dur: 1.30 },
-  "eyes.wry":       { kind: "emo", emo: "irony",    step: 4, dur: 1.15 },
-  "smile.genuine":  { kind: "emo", emo: "warm",     step: 5, dur: 1.45 },
-  "smile.polite":   { kind: "emo", emo: "warm",     step: 3, dur: 1.20 },
-  "smile.corner":   { kind: "emo", emo: "irony",    step: 3, dur: 1.15 },
-  "mouth.suppress": { kind: "emo", emo: "warm",     step: 3, dur: 1.00 },
-  "mouth.resolve":  { kind: "emo", emo: "thinking", step: 2, dur: 0.95 },
-  "mouth.ponder":   { kind: "emo", emo: "thinking", step: 3, dur: 1.15 },
-  "mouth.tuck":     { kind: "emo", emo: "thinking", step: 2, dur: 0.95 },
-  "mouth.doubt":    { kind: "emo", emo: "thinking", step: 3, dur: 1.05 },
-  "mouth.regret":   { kind: "emo", emo: "empathy",  step: 4, dur: 1.20 },
-  "mouth.inhale":   { kind: "motion", id: "shoulder.breathe" },
-  "mouth.exhale":   { kind: "motion", id: "torso.settle" },
-  "mouth.tense":    { kind: "emo", emo: "thinking", step: 2, dur: 0.90 },
-  "mouth.shift":    { kind: "emo", emo: "irony",    step: 2, dur: 0.90 },
-  "nose.wrinkle":   { kind: "emo", emo: "irony",    step: 3, dur: 0.85 },
-  "nose.sceptical": { kind: "emo", emo: "irony",    step: 4, dur: 1.05 },
-  "jaw.drop":       { kind: "emo", emo: "surprise", step: 4, dur: 1.05 },
-  "blink":          { kind: "blink" },
-  "wink":           { kind: "wink", dur: 0.58 },
-  "gaze.micro":     { kind: "gaze", key: "gaze_right", dur: 0.45 },
-  "gaze.aside":     { kind: "gaze", key: "gaze_left",  dur: 0.68 },
-  "gaze.notes":     { kind: "gaze", key: "gaze_down",  dur: 0.72 },
-  "gaze.recall":    { kind: "gaze", key: "gaze_up",    dur: 0.72 },
-  "gaze.lower":     { kind: "gaze", key: "gaze_down",  dur: 0.68 },
-  "gaze.up":        { kind: "gaze", key: "gaze_up",    dur: 0.68 },
-  "gaze.check":     { kind: "gaze", key: "gaze_right", dur: 0.55 },
-  "gaze.return":    { kind: "gaze_return" },
+  "brow.flash":     { slot: "upper", tile: "brow_flash",   dur: 0.72, strength: 0.90 },
+  "brow.arch":      { slot: "upper", tile: "brow_arch",    dur: 1.15, strength: 0.95 },
+  "brow.knit":      { slot: "upper", tile: "brow_knit",    dur: 1.10, strength: 0.92 },
+  "brow.concern":   { slot: "upper", tile: "brow_concern", dur: 1.30, strength: 0.95 },
+  "brow.puzzle":    { slot: "upper", tile: "brow_knit",    dur: 1.15, strength: 0.85 },
+  "eyes.open":      { slot: "upper", tile: "surprise",     dur: 0.90, strength: 0.78 },
+  "eyes.inspect":   { slot: "upper", tile: "eyes_inspect", dur: 1.15, strength: 0.92 },
+  "eyes.soft":      { slot: "upper", tile: "eyes_soft",    dur: 1.35, strength: 0.90 },
+  "eyes.wry":       { slot: "upper", tile: "irony",        dur: 1.15, strength: 0.92 },
+  "smile.genuine":  { slot: "lower", tile: "smile_genuine",dur: 1.40, strength: 0.95 },
+  "smile.polite":   { slot: "lower", tile: "smile_polite", dur: 1.25, strength: 0.92 },
+  "smile.corner":   { slot: "lower", tile: "smile_corner", dur: 1.20, strength: 0.95 },
+  "mouth.suppress": { slot: "lower", tile: "mouth_press",  dur: 1.00, strength: 0.88 },
+  "mouth.resolve":  { slot: "lower", tile: "mouth_press",  dur: 1.00, strength: 0.92 },
+  "mouth.ponder":   { slot: "lower", tile: "mouth_ponder", dur: 1.20, strength: 0.95 },
+  "mouth.tuck":     { slot: "lower", tile: "mouth_press",  dur: 0.95, strength: 0.85 },
+  "mouth.doubt":    { slot: "lower", tile: "mouth_doubt",  dur: 1.10, strength: 0.95 },
+  "mouth.regret":   { slot: "lower", tile: "mouth_concern",dur: 1.25, strength: 0.95 },
+  "mouth.inhale":   { slot: "motion", id: "shoulder.breathe" },
+  "mouth.exhale":   { slot: "motion", id: "torso.settle" },
+  "mouth.tense":    { slot: "lower", tile: "mouth_press",  dur: 0.95, strength: 0.90 },
+  "mouth.shift":    { slot: "lower", tile: "mouth_doubt",  dur: 0.95, strength: 0.82 },
+  "nose.wrinkle":   { slot: "upper", tile: "eyes_inspect", dur: 0.85, strength: 0.85 },
+  "nose.sceptical": { slot: "upper", tile: "irony",        dur: 1.10, strength: 0.90 },
+  "jaw.drop":       { slot: "lower", tile: "mouth_surprise",dur: 1.00, strength: 0.95 },
+  "blink":          { slot: "blink" },
+  "wink":           { slot: "wink",  dur: 0.56 },
+  "gaze.micro":     { slot: "gaze",  key: "gaze_right", dur: 0.45 },
+  "gaze.aside":     { slot: "gaze",  key: "gaze_left",  dur: 0.68 },
+  "gaze.notes":     { slot: "gaze",  key: "gaze_down",  dur: 0.72 },
+  "gaze.recall":    { slot: "gaze",  key: "gaze_up",    dur: 0.72 },
+  "gaze.lower":     { slot: "gaze",  key: "gaze_down",  dur: 0.68 },
+  "gaze.up":        { slot: "gaze",  key: "gaze_up",    dur: 0.68 },
+  "gaze.check":     { slot: "gaze",  key: "gaze_right", dur: 0.55 },
+  "gaze.return":    { slot: "gaze_return" },
 };
 
-// Procedural motion actions (36-53) — subtle, organic, well-damped (NO excessive head wandering!)
+// Procedural motion actions (36-53) — subtle, organic, well-damped (NO excessive left-right wandering!)
 function evalMotionAction(id, u, sideSign = 1) {
   const s = Math.sin(u * Math.PI);
   const s2 = Math.sin(u * Math.PI * 2);
@@ -182,7 +181,11 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-// Critically-damped spring step for silky-smooth organic motion (zero puppet snaps!)
+function smoothstep01(t) {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
 function springStep(cur, vel, target, omega, dt) {
   const f = 1 + 2 * dt * omega;
   const oo = omega * omega;
@@ -194,40 +197,8 @@ function springStep(cur, vel, target, omega, dt) {
   return [newPos, newVel];
 }
 
-function makeFeatheredMaskCanvas(w, h, rxRatio = 0.47, ryRatio = 0.46, innerRatio = 0.74) {
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  const ctx = c.getContext("2d");
-  const img = ctx.createImageData(w, h);
-  const d = img.data;
-  const cx = w * 0.5;
-  const cy = h * 0.5;
-  const rx = w * rxRatio;
-  const ry = h * ryRatio;
-  for (let y = 0; y < h; y++) {
-    const dy = (y - cy) / ry;
-    for (let x = 0; x < w; x++) {
-      const dx = (x - cx) / rx;
-      const r = Math.sqrt(dx * dx + dy * dy);
-      let a = 1.0;
-      if (r >= 1.0) a = 0.0;
-      else if (r > innerRatio) {
-        const t = (r - innerRatio) / (1.0 - innerRatio);
-        a = 0.5 + 0.5 * Math.cos(Math.PI * t);
-      }
-      const idx = (y * w + x) * 4;
-      d[idx] = 255;
-      d[idx + 1] = 255;
-      d[idx + 2] = 255;
-      d[idx + 3] = Math.round(a * 255);
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
-}
+// ==================== WebGL1 GPU Optical-Flow Morphing Shaders ====================
 
-// WebGL1 Articulated Foreground-Masked Depth-Warp Shaders
 const VERT_SRC = `
 attribute vec2 a_pos;
 varying vec2 v_uv;
@@ -238,18 +209,123 @@ void main() {
 `;
 
 const FRAG_SRC = `
-precision mediump float;
-uniform sampler2D u_tex;
+precision highp float;
+
+uniform sampler2D u_base;
 uniform sampler2D u_depth;
+uniform sampler2D u_upperTex;
+uniform sampler2D u_upperFlow;
+uniform sampler2D u_lowerTex;
+uniform sampler2D u_lowerFlow;
+
 uniform vec2 u_canvasSize;
-uniform vec2 u_imgSize;
-uniform vec3 u_head;      // yaw, pitch, roll
-uniform vec4 u_body;      // zoom, shiftX, shoulderL, shoulderR
-uniform float u_breath;   // gentle breathing 0..1
+uniform vec2 u_imgSize;       // 768, 1344
+uniform vec3 u_head;          // yaw, pitch, roll
+uniform vec4 u_body;          // zoom, shiftX, shoulderL, shoulderR
+uniform float u_breath;       // 0..1
+uniform float u_maxFlowPx;    // 16.0
+
+// Upper-face uniforms
+uniform vec4 u_uBoxUv;        // x0, y0, w, h in 768x1344 UV
+uniform vec2 u_uBoxPx;        // 384, 212
+uniform vec2 u_uGrid;         // cols=5, rows=5
+uniform vec4 u_uMorph;        // idxA, idxB, tAB, ovIdx
+uniform vec2 u_uOv2;          // ovWeight, speechBrowWeight (morphs subtly toward brow_flash=7)
+
+// Lower-face uniforms
+uniform vec4 u_lBoxUv;        // x0, y0, w, h in 768x1344 UV
+uniform vec2 u_lBoxPx;        // 320, 272
+uniform vec2 u_lGrid;         // cols=6, rows=6
+uniform vec4 u_lSpeech;       // openF (0..4), shapeF (0..4), pbmW (0..1), fvW (0..1)
+uniform vec4 u_lExpr;         // idxA, idxB, tAB, speechBlend (0=expr, 1=speech grid)
+
 varying vec2 v_uv;
 
+vec2 tileUv(vec2 grid, float idx, vec2 loc, vec2 pad) {
+  float c = mod(idx, grid.x);
+  float r = floor(idx / grid.x);
+  vec2 cl = clamp(loc, pad, 1.0 - pad);
+  return (vec2(c, r) + cl) / grid;
+}
+
+vec2 decodeFlow(sampler2D fTex, vec2 grid, float idx, vec2 loc, vec2 boxPx) {
+  vec2 enc = texture2D(fTex, tileUv(grid, idx, loc, vec2(0.016, 0.022))).rg;
+  vec2 px = (enc - 0.5019608) * 2.0 * u_maxFlowPx;
+  return px / boxPx;
+}
+
+// Direct optical-flow morph between ANY two tiles A and B (zero neutral dip, zero ghosting!)
+vec3 flowMorphPair(sampler2D cTex, sampler2D fTex, vec2 grid, vec2 boxPx, float iA, float iB, float t, vec2 loc) {
+  vec2 pad = 1.0 / boxPx;
+  if (t <= 0.001 || abs(iA - iB) < 0.5) {
+    return texture2D(cTex, tileUv(grid, iA, loc, pad)).rgb;
+  }
+  if (t >= 0.999) {
+    return texture2D(cTex, tileUv(grid, iB, loc, pad)).rgb;
+  }
+  vec2 fA = decodeFlow(fTex, grid, iA, loc, boxPx);
+  vec2 fB = decodeFlow(fTex, grid, iB, loc, boxPx);
+  vec2 d = fB - fA;
+  vec3 cA = texture2D(cTex, tileUv(grid, iA, loc - d * t, pad)).rgb;
+  vec3 cB = texture2D(cTex, tileUv(grid, iB, loc + d * (1.0 - t), pad)).rgb;
+  return mix(cA, cB, t);
+}
+
+// 2D bilinear optical-flow morph across the 5x5 parametric speech mouth grid (openF x shapeF)
+vec3 sampleSpeechGrid(vec2 loc, float openF, float shapeF, float pbmW, float fvW) {
+  float o = clamp(openF, 0.0, 4.0);
+  float s = clamp(shapeF, 0.0, 4.0);
+  float o0 = floor(o);
+  float o1 = min(4.0, o0 + 1.0);
+  float fo = o - o0;
+  float s0 = floor(s);
+  float s1 = min(4.0, s0 + 1.0);
+  float fs = s - s0;
+
+  float i00 = o0 * 5.0 + s0;
+  float i01 = o0 * 5.0 + s1;
+  float i10 = o1 * 5.0 + s0;
+  float i11 = o1 * 5.0 + s1;
+
+  vec2 f00 = decodeFlow(u_lowerFlow, u_lGrid, i00, loc, u_lBoxPx);
+  vec2 f01 = decodeFlow(u_lowerFlow, u_lGrid, i01, loc, u_lBoxPx);
+  vec2 f10 = decodeFlow(u_lowerFlow, u_lGrid, i10, loc, u_lBoxPx);
+  vec2 f11 = decodeFlow(u_lowerFlow, u_lGrid, i11, loc, u_lBoxPx);
+  vec2 fT = mix(mix(f00, f01, fs), mix(f10, f11, fs), fo);
+
+  vec2 pad = 1.0 / u_lBoxPx;
+  vec3 c00 = texture2D(u_lowerTex, tileUv(u_lGrid, i00, loc + (f00 - fT), pad)).rgb;
+  vec3 c01 = texture2D(u_lowerTex, tileUv(u_lGrid, i01, loc + (f01 - fT), pad)).rgb;
+  vec3 c10 = texture2D(u_lowerTex, tileUv(u_lGrid, i10, loc + (f10 - fT), pad)).rgb;
+  vec3 c11 = texture2D(u_lowerTex, tileUv(u_lGrid, i11, loc + (f11 - fT), pad)).rgb;
+  vec3 col = mix(mix(c00, c01, fs), mix(c10, c11, fs), fo);
+
+  // Smoothly flow-morph into dedicated PBM (tile 25) or FV (tile 26)
+  if (pbmW > 0.01) {
+    vec2 fP = decodeFlow(u_lowerFlow, u_lGrid, 25.0, loc, u_lBoxPx);
+    vec2 d = fP - fT;
+    vec3 cP = texture2D(u_lowerTex, tileUv(u_lGrid, 25.0, loc + d * (1.0 - pbmW), pad)).rgb;
+    col = mix(col, cP, pbmW);
+  } else if (fvW > 0.01) {
+    vec2 fF = decodeFlow(u_lowerFlow, u_lGrid, 26.0, loc, u_lBoxPx);
+    vec2 d = fF - fT;
+    vec3 cF = texture2D(u_lowerTex, tileUv(u_lGrid, 26.0, loc + d * (1.0 - fvW), pad)).rgb;
+    col = mix(col, cF, fvW);
+  }
+  return col;
+}
+
+float regionMask(vec2 loc, float rx, float ry, float innerR) {
+  vec2 d = (loc - 0.5) / vec2(rx, ry);
+  float r = length(d);
+  if (r >= 1.0) return 0.0;
+  if (r <= innerR) return 1.0;
+  float t = (r - innerR) / (1.0 - innerR);
+  return 0.5 + 0.5 * cos(3.14159265 * t);
+}
+
 vec4 sampleStudioWall(float x) {
-  return mix(texture2D(u_tex, vec2(0.03, 0.015)), texture2D(u_tex, vec2(0.97, 0.015)), clamp(x, 0.0, 1.0));
+  return mix(texture2D(u_base, vec2(0.03, 0.015)), texture2D(u_base, vec2(0.97, 0.015)), clamp(x, 0.0, 1.0));
 }
 
 void main() {
@@ -265,7 +341,6 @@ void main() {
   } else if (cAsp < 0.90) {
     float scaleX = 1.0;
     float scaleY = scaleX * (iAsp / cAsp);
-    uv.x = uv.x;
     uv.y = uv.y * scaleY - 0.025;
   } else {
     float scaleY = 0.80;
@@ -320,16 +395,78 @@ void main() {
   if (finalUv.x < 0.003 || finalUv.x > 0.997) {
     vec4 wall = sampleStudioWall(finalUv.x < 0.5 ? 0.02 : 0.98);
     float edgeT = smoothstep(0.56, 0.70, finalUv.y);
-    vec4 edgeCol = texture2D(u_tex, vec2(clamp(finalUv.x, 0.004, 0.996), clamp(finalUv.y, 0.004, 0.996)));
+    vec4 edgeCol = texture2D(u_base, vec2(clamp(finalUv.x, 0.004, 0.996), clamp(finalUv.y, 0.004, 0.996)));
     gl_FragColor = mix(wall, edgeCol, edgeT * smoothstep(0.08, 0.0, abs(finalUv.x - clamp(finalUv.x, 0.0, 1.0))));
     return;
   }
   if (finalUv.y > 0.996) {
-    gl_FragColor = texture2D(u_tex, vec2(clamp(finalUv.x, 0.004, 0.996), 0.996));
+    gl_FragColor = texture2D(u_base, vec2(clamp(finalUv.x, 0.004, 0.996), 0.996));
     return;
   }
 
-  gl_FragColor = texture2D(u_tex, finalUv);
+  vec3 col = texture2D(u_base, finalUv).rgb;
+
+  // 1. Composable Lower-Face (mouth + jaw + chin + lower cheeks)
+  vec2 lLoc = (finalUv - u_lBoxUv.xy) / u_lBoxUv.zw;
+  if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
+    float lm = regionMask(lLoc, 0.48, 0.48, 0.68);
+    if (lm > 0.001) {
+      float spW = clamp(u_lExpr.w, 0.0, 1.0);
+      vec3 lCol;
+      if (spW >= 0.995) {
+        lCol = sampleSpeechGrid(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w);
+      } else if (spW <= 0.005) {
+        lCol = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, lLoc);
+      } else {
+        vec3 sCol = sampleSpeechGrid(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w);
+        vec3 eCol = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, lLoc);
+        lCol = mix(eCol, sCol, spW);
+      }
+      col = mix(col, lCol, lm);
+    }
+  }
+
+  // 2. Composable Upper-Face (brows + eyes + blinks + subtle gaze + speech-coupled brow life)
+  vec2 uLoc = (finalUv - u_uBoxUv.xy) / u_uBoxUv.zw;
+  if (uLoc.x > 0.0 && uLoc.x < 1.0 && uLoc.y > 0.0 && uLoc.y < 1.0) {
+    float um = regionMask(uLoc, 0.48, 0.47, 0.68);
+    if (um > 0.001) {
+      vec3 uCol = flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, u_uMorph.x, u_uMorph.y, u_uMorph.z, uLoc);
+
+      // Subtle speech-coupled brow engagement (morphs gently toward brow_flash=7 on stressed syllables)
+      float sbW = u_uOv2.y;
+      if (sbW > 0.01) {
+        vec2 fCur = mix(
+          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.x, uLoc, u_uBoxPx),
+          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.y, uLoc, u_uBoxPx),
+          u_uMorph.z
+        );
+        vec2 fBr = decodeFlow(u_upperFlow, u_uGrid, 7.0, uLoc, u_uBoxPx);
+        vec2 d = fBr - fCur;
+        vec3 cBr = texture2D(u_upperTex, tileUv(u_uGrid, 7.0, uLoc + d * (1.0 - sbW), 1.0 / u_uBoxPx)).rgb;
+        uCol = mix(uCol, cBr, sbW);
+      }
+
+      // Priority eye overlay: monotonic flow-morphed blink, wink, or subtle gaze
+      float ovW = u_uOv2.x;
+      if (ovW > 0.01) {
+        float ovIdx = u_uMorph.w;
+        vec2 fCur = mix(
+          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.x, uLoc, u_uBoxPx),
+          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.y, uLoc, u_uBoxPx),
+          u_uMorph.z
+        );
+        vec2 fOv = decodeFlow(u_upperFlow, u_uGrid, ovIdx, uLoc, u_uBoxPx);
+        vec2 d = fOv - fCur;
+        vec3 cOv = texture2D(u_upperTex, tileUv(u_uGrid, ovIdx, uLoc + d * (1.0 - ovW), 1.0 / u_uBoxPx)).rgb;
+        uCol = mix(uCol, cOv, ovW);
+      }
+
+      col = mix(col, uCol, um);
+    }
+  }
+
+  gl_FragColor = vec4(col, 1.0);
 }
 `;
 
@@ -337,82 +474,74 @@ export class AvatarController {
   constructor(canvas, options = {}) {
     if (!canvas) throw new Error("AvatarController requires a canvas element");
     this.canvas = canvas;
-    this.assetBase = options.assetBase || "./assets/jess_v3";
+    this.assetBase = options.assetBase || "./assets/jess_v4";
     this.manifest = null;
     this._ready = false;
     this._loadPromise = null;
 
-    // Preloaded decoded images (only 9 files total — all eager!)
-    this._neutralImg = null;
+    // Static decoded images (only 8 files, 635 KB!)
+    this._baseCanvas = document.createElement("canvas");
+    this._baseCanvas.width = 768;
+    this._baseCanvas.height = 1344;
+    this._baseCtx = this._baseCanvas.getContext("2d", { alpha: false });
     this._depthImg = null;
-    this._torsoImg = null;
-    this._emoAtlases = [];
-    this._visemeAtlas = null;
-    this._eyeAtlas = null;
-
-    // Offscreen compositing canvas (768x1344) + dirty-flag GPU upload
-    this._baseW = 768;
-    this._baseH = 1024;
-    this._extH = 1344;
-    this._compCanvas = document.createElement("canvas");
-    this._compCanvas.width = this._baseW;
-    this._compCanvas.height = this._extH;
-    this._compCtx = this._compCanvas.getContext("2d", { alpha: false });
-    this._torsoDrawn = false;
-    this._lastCompKey = "";
-    this._texDirty = true;
-
-    // Scratch canvases for 100%-opaque masked region stamping (outer skin/hair border only)
-    this._faceScratch = document.createElement("canvas");
-    this._faceCtx = this._faceScratch.getContext("2d");
-    this._faceMask = null;
-
-    this._mouthScratch = document.createElement("canvas");
-    this._mouthCtx = this._mouthScratch.getContext("2d");
-    this._mouthMask = null;
-
-    this._eyeScratch = document.createElement("canvas");
-    this._eyeCtx = this._eyeScratch.getContext("2d");
-    this._eyeMask = null;
+    this._upperTexImg = null;
+    this._upperFlowImg = null;
+    this._lowerTexImg = null;
+    this._lowerFlowImg = null;
 
     // WebGL1 state
     this._gl = null;
     this._glReady = false;
     this._glLost = false;
     this._glProg = null;
-    this._glTex = null;
-    this._glDepthTex = null;
-    this._depthUploaded = false;
+    this._textures = {};
+    this._texturesUploaded = false;
     this._ctx2d = null;
     this._onContextLost = this._handleContextLost.bind(this);
     this._onContextRestored = this._handleContextRestored.bind(this);
 
-    // Dialogue & discrete-step emotion state (ZERO alpha crossfading!)
+    // Dialogue & Direct-Flow-Morph Composable Upper/Lower State (NO dip through neutral!)
     this._dialogueState = "idle";
     this._curEmotion = "calm";
     this._targetEmotion = "calm";
-    this._curStep = 0;       // continuous 0..5 -> rounded to discrete real LivePortrait step
-    this._targetStep = 0;    // 0..5
-    this._stepRate = 20.0;   // steps/sec (~250ms for 0->5 transition)
     this._listeningResetTimer = 0;
 
-    // Temporary facial action pulse (emotion pulse or wink)
-    this._emoPulse = null;   // { emo, step, t, dur }
-    this._winkAction = null; // { t, dur }
+    // Upper-face direct transition state (A -> B at continuous t in [0..1])
+    this._uFrom = "neutral";
+    this._uTo = "neutral";
+    this._uT = 1.0;
+    this._uSpeed = 3.6; // ~280ms smooth continuous flow-morph
+
+    // Lower-face out-of-speech expression transition state (A -> B at continuous t in [0..1])
+    this._lFrom = "m_0_2";
+    this._lTo = "m_0_2";
+    this._lT = 1.0;
+    this._lSpeed = 4.0;
+
+    // Composable card-action slots (upper & lower independent!)
+    this._upperAction = null; // { tile, t, dur, strength }
+    this._lowerAction = null; // { tile, t, dur, strength }
+    this._winkAction = null;  // { t, dur }
     this._actionLog = [];
 
-    // Viseme state (single dominant crisp viseme)
+    // Continuous 2D Speech Mouth Grid state (openness 0..4, shape 0..4, pbm 0..1, fv 0..1)
+    this._mouthTarget = { open: 0, shape: 2.0, pbm: 0, fv: 0, active: false };
+    this._mouthCur = { open: 0, shape: 2.0, pbm: 0, fv: 0 };
+    this._speechBlend = 0; // smooth 0..1 glide between expression mouth & 2D speech grid
+    this._speechEnergy = 0;
+    this._speechEnergySmooth = 0;
+    this._speechBrowSmooth = 0;
+
+    // Legacy viseme weights for telemetry / E2E test compatibility
     this._curVisemes = {};
     this._targetVisemes = {};
     for (const v of VISEME_LIST) {
       this._curVisemes[v] = v === "rest" ? 1 : 0;
       this._targetVisemes[v] = v === "rest" ? 1 : 0;
     }
-    this._visemeSpeed = 34.0;
-    this._speechEnergy = 0;
-    this._speechEnergySmooth = 0;
 
-    // Motion action slot + spring-damped head & body pose
+    // Motion action slot + critically-damped spring head & body pose
     this._motionAction = null;
     this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
     this._headCur = { yaw: 0, pitch: 0, roll: 0 };
@@ -470,7 +599,7 @@ export class AvatarController {
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      throw new Error("WebGL link failed");
+      throw new Error("WebGL link failed: " + gl.getProgramInfoLog(prog));
     }
     this._gl = gl;
     this._glProg = prog;
@@ -492,12 +621,22 @@ export class AvatarController {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       return t;
     };
-    this._glTex = makeTex();
-    this._glDepthTex = makeTex();
-    this._depthUploaded = false;
-    this._texDirty = true;
-    gl.uniform1i(gl.getUniformLocation(prog, "u_tex"), 0);
+    this._textures = {
+      base: makeTex(),
+      depth: makeTex(),
+      upperTex: makeTex(),
+      upperFlow: makeTex(),
+      lowerTex: makeTex(),
+      lowerFlow: makeTex(),
+    };
+    this._texturesUploaded = false;
+
+    gl.uniform1i(gl.getUniformLocation(prog, "u_base"), 0);
     gl.uniform1i(gl.getUniformLocation(prog, "u_depth"), 1);
+    gl.uniform1i(gl.getUniformLocation(prog, "u_upperTex"), 2);
+    gl.uniform1i(gl.getUniformLocation(prog, "u_upperFlow"), 3);
+    gl.uniform1i(gl.getUniformLocation(prog, "u_lowerTex"), 4);
+    gl.uniform1i(gl.getUniformLocation(prog, "u_lowerFlow"), 5);
 
     this._uLoc = {
       canvasSize: gl.getUniformLocation(prog, "u_canvasSize"),
@@ -505,6 +644,17 @@ export class AvatarController {
       head: gl.getUniformLocation(prog, "u_head"),
       body: gl.getUniformLocation(prog, "u_body"),
       breath: gl.getUniformLocation(prog, "u_breath"),
+      maxFlowPx: gl.getUniformLocation(prog, "u_maxFlowPx"),
+      uBoxUv: gl.getUniformLocation(prog, "u_uBoxUv"),
+      uBoxPx: gl.getUniformLocation(prog, "u_uBoxPx"),
+      uGrid: gl.getUniformLocation(prog, "u_uGrid"),
+      uMorph: gl.getUniformLocation(prog, "u_uMorph"),
+      uOv2: gl.getUniformLocation(prog, "u_uOv2"),
+      lBoxUv: gl.getUniformLocation(prog, "u_lBoxUv"),
+      lBoxPx: gl.getUniformLocation(prog, "u_lBoxPx"),
+      lGrid: gl.getUniformLocation(prog, "u_lGrid"),
+      lSpeech: gl.getUniformLocation(prog, "u_lSpeech"),
+      lExpr: gl.getUniformLocation(prog, "u_lExpr"),
     };
     this._glReady = true;
     this._glLost = false;
@@ -514,8 +664,7 @@ export class AvatarController {
     e.preventDefault();
     this._glLost = true;
     this._glReady = false;
-    this._depthUploaded = false;
-    this._texDirty = true;
+    this._texturesUploaded = false;
   }
 
   _handleContextRestored() {
@@ -576,54 +725,34 @@ export class AvatarController {
     this._loadPromise = (async () => {
       report(0.08);
       const resp = await fetch(this._assetUrl("manifest.json"));
-      if (!resp.ok) throw new Error(`Failed to load Jess v3 manifest (${resp.status})`);
+      if (!resp.ok) throw new Error(`Failed to load Jess v4 manifest (${resp.status})`);
       this.manifest = await resp.json();
-      report(0.18);
+      report(0.20);
 
-      this._baseW = this.manifest.width || 768;
-      this._baseH = this.manifest.height || 1024;
-      this._extH = this._baseH + 320;
-      this._compCanvas.width = this._baseW;
-      this._compCanvas.height = this._extH;
-
-      // Prepare feathered outer-border masks (inner 74-80% is 100% OPAQUE — zero ghosting!)
-      const fb = this.manifest.faceBox;
-      this._faceScratch.width = fb.w;
-      this._faceScratch.height = fb.h;
-      this._faceMask = makeFeatheredMaskCanvas(fb.w, fb.h, 0.48, 0.48, 0.80);
-
-      const mb = this.manifest.mouthBox;
-      this._mouthScratch.width = mb.w;
-      this._mouthScratch.height = mb.h;
-      this._mouthMask = makeFeatheredMaskCanvas(mb.w, mb.h, 0.47, 0.46, 0.70);
-
-      const eb = this.manifest.eyeBox;
-      this._eyeScratch.width = eb.w;
-      this._eyeScratch.height = eb.h;
-      this._eyeMask = makeFeatheredMaskCanvas(eb.w, eb.h, 0.47, 0.46, 0.72);
-
-      // Load all 9 compact files in parallel & decode eagerly BEFORE call begins
-      const emoFiles = (this.manifest.emotionAtlases || []).map((a) => a.file);
-      const [neutral, depth, torso, visAtlas, eyeAtlas, ...emoImgs] = await Promise.all([
+      const [neutral, depth, torso, uTex, uFlow, lTex, lFlow] = await Promise.all([
         this._loadImg(this.manifest.neutral),
         this._loadImg(this.manifest.depth).catch(() => null),
         this._loadImg(this.manifest.torsoExt).catch(() => null),
-        this._loadImg(this.manifest.visemeAtlas.file),
-        this._loadImg(this.manifest.eyeAtlas.file),
-        ...emoFiles.map((f) => this._loadImg(f)),
+        this._loadImg(this.manifest.upperAtlas.file),
+        this._loadImg(this.manifest.upperAtlas.flowFile),
+        this._loadImg(this.manifest.lowerAtlas.file),
+        this._loadImg(this.manifest.lowerAtlas.flowFile),
       ]);
 
-      this._neutralImg = neutral;
+      this._baseCanvas.width = this.manifest.width || 768;
+      this._baseCanvas.height = (this.manifest.height || 1024) + 320;
+      this._baseCtx.drawImage(neutral, 0, 0, 768, 1024);
+      if (torso) this._baseCtx.drawImage(torso, 0, 1024, 768, 320);
+
       this._depthImg = depth;
-      this._torsoImg = torso;
-      this._visemeAtlas = visAtlas;
-      this._eyeAtlas = eyeAtlas;
-      this._emoAtlases = emoImgs;
+      this._upperTexImg = uTex;
+      this._upperFlowImg = uFlow;
+      this._lowerTexImg = lTex;
+      this._lowerFlowImg = lFlow;
 
       this._ready = true;
-      this._lastCompKey = "";
-      this._texDirty = true;
-      this._uploadDepthTexture();
+      this._texturesUploaded = false;
+      this._uploadAllStaticTextures();
       this._renderFrame();
       report(1.0);
       return this;
@@ -632,13 +761,22 @@ export class AvatarController {
     return this._loadPromise;
   }
 
-  _uploadDepthTexture() {
-    if (!this._glReady || this._depthUploaded || !this._depthImg) return;
+  _uploadAllStaticTextures() {
+    if (!this._glReady || this._texturesUploaded || !this._ready) return;
     const gl = this._gl;
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this._glDepthTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this._depthImg);
-    this._depthUploaded = true;
+    const upload = (unit, tex, img) => {
+      if (!img) return;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    };
+    upload(0, this._textures.base, this._baseCanvas);
+    upload(1, this._textures.depth, this._depthImg);
+    upload(2, this._textures.upperTex, this._upperTexImg);
+    upload(3, this._textures.upperFlow, this._upperFlowImg);
+    upload(4, this._textures.lowerTex, this._lowerTexImg);
+    upload(5, this._textures.lowerFlow, this._lowerFlowImg);
+    this._texturesUploaded = true;
   }
 
   // ==================== Public AvatarController API ====================
@@ -697,34 +835,59 @@ export class AvatarController {
     return [...VISEME_LIST];
   }
 
+  _setUpperTarget(tileName, speed = 3.6) {
+    if (!tileName || tileName === this._uTo) return;
+    // Direct A -> B transition (snap from-tile only if previous transition finished, else blend cleanly from current)
+    this._uFrom = this._uT > 0.5 ? this._uTo : this._uFrom;
+    this._uTo = tileName;
+    this._uT = 0.0;
+    this._uSpeed = clamp(speed, 1.5, 10.0);
+  }
+
+  _setLowerTarget(tileName, speed = 4.0) {
+    if (!tileName || tileName === this._lTo) return;
+    this._lFrom = this._lT > 0.5 ? this._lTo : this._lFrom;
+    this._lTo = tileName;
+    this._lT = 0.0;
+    this._lSpeed = clamp(speed, 1.8, 12.0);
+  }
+
   setDialogueState(state) {
     const prev = this._dialogueState;
     this._dialogueState = state || "idle";
     if (this.director) this.director.setDialogueState(this._dialogueState);
 
     if (this._dialogueState === "listening" || this._dialogueState === "idle") {
+      this.setMouthTarget({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
       this.setViseme("rest", 1.0);
       this._speechEnergy = 0;
-      this._emoPulse = null;
-      // Smoothly return to calm attentive listening (NEVER stay frozen in a grin!)
+      this._upperAction = null;
+      this._lowerAction = null;
       if (prev === "speaking" && (this._curEmotion === "warm" || this._curEmotion === "happy")) {
-        // Brief natural 0.65s warm soften, then calm listening
+        // Brief natural 0.65s warm soften, then return to calm attentive listening
+        this._curEmotion = "warm";
         this._targetEmotion = "warm";
-        this._targetStep = 2;
+        this._setUpperTarget("warm", 3.2);
+        this._setLowerTarget("smile_polite", 3.2);
         this._listeningResetTimer = 0.65;
       } else {
+        this._curEmotion = "calm";
         this._targetEmotion = "calm";
-        this._targetStep = 0;
+        this._setUpperTarget("neutral", 3.2);
+        this._setLowerTarget("m_0_2", 3.2);
         this._listeningResetTimer = 0;
       }
     } else if (this._dialogueState === "thinking") {
+      this.setMouthTarget({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
       this.setViseme("rest", 1.0);
       this._speechEnergy = 0;
       this._listeningResetTimer = 0;
-      this._emoPulse = null;
-      // Subtle thoughtful look (step 3, NEVER a grimace!)
+      this._upperAction = null;
+      this._lowerAction = null;
+      this._curEmotion = "thinking";
       this._targetEmotion = "thinking";
-      this._targetStep = 3;
+      this._setUpperTarget("thinking", 3.2);
+      this._setLowerTarget("mouth_ponder", 3.4);
     } else if (this._dialogueState === "speaking") {
       this._listeningResetTimer = 0;
     }
@@ -738,14 +901,26 @@ export class AvatarController {
     this._speechEnergy = clamp(Number(level) || 0, 0, 1);
   }
 
+  setMouthTarget({ open = 0, shape = 2.0, pbm = 0, fv = 0, active = false } = {}) {
+    this._mouthTarget.open = clamp(Number(open) || 0, 0, 4);
+    this._mouthTarget.shape = clamp(Number(shape) ?? 2.0, 0, 4);
+    this._mouthTarget.pbm = clamp(Number(pbm) || 0, 0, 1);
+    this._mouthTarget.fv = clamp(Number(fv) || 0, 0, 1);
+    this._mouthTarget.active = !!active;
+  }
+
   stopAllActions() {
-    this._emoPulse = null;
+    this._upperAction = null;
+    this._lowerAction = null;
     this._winkAction = null;
     this._motionAction = null;
+    this.setMouthTarget({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
     this.setViseme("rest", 1.0);
     this._speechEnergy = 0;
+    this._curEmotion = "calm";
     this._targetEmotion = "calm";
-    this._targetStep = 0;
+    this._setUpperTarget("neutral", 5.0);
+    this._setLowerTarget("m_0_2", 5.0);
     this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
     if (this.director) {
       this.director.gazeKey = null;
@@ -762,10 +937,20 @@ export class AvatarController {
     const key = String(emotionName || "calm").toLowerCase();
     const mapped = EMOTION_MAP[key] || EMOTION_MAP.calm;
     this._listeningResetTimer = 0;
+    this._curEmotion = mapped.base;
     this._targetEmotion = mapped.base;
-    this._targetStep = clamp(Math.round(mapped.step * clamp(intensity, 0, 1)), 0, 5);
-    if (transitionSpeed != null) {
-      this._stepRate = clamp(Number(transitionSpeed) * 2.8, 12, 28);
+    const spd = transitionSpeed != null ? clamp(Number(transitionSpeed) * 0.45, 2.2, 6.0) : 3.6;
+    if (intensity < 0.25) {
+      this._setUpperTarget("neutral", spd);
+      this._setLowerTarget("m_0_2", spd);
+    } else {
+      this._setUpperTarget(mapped.upper, spd);
+      // During speech, keep out-of-speech lower smile moderate (smile_polite) so pauses never snap to teeth
+      const lowerTile =
+        this._dialogueState === "speaking" && mapped.lower === "smile_genuine"
+          ? "smile_polite"
+          : mapped.lower;
+      this._setLowerTarget(lowerTile, spd);
     }
   }
 
@@ -844,7 +1029,6 @@ export class AvatarController {
     this._actionLog.push({ id, source, t: Number(this._clock.toFixed(2)) });
     if (this._actionLog.length > 40) this._actionLog.shift();
 
-    // Motion actions (36-53)
     if (MOTION_ACTIONS.has(id)) {
       const sideSign = options.side === "left" ? -1 : options.side === "right" ? 1 : (Math.random() < 0.5 ? 1 : -1);
       this._motionAction = {
@@ -860,34 +1044,48 @@ export class AvatarController {
     const mapped = FACIAL_ACTION_MAP[id];
     if (!mapped) return false;
 
-    const compat = resolveCompatibleAction(id, this._curEmotion, this._curStep / 5);
+    const compat = resolveCompatibleAction(id, this._curEmotion, 1.0);
     if (!compat) return false;
 
-    if (mapped.kind === "blink") {
+    if (mapped.slot === "blink") {
       this.triggerBlink();
       return true;
     }
-    if (mapped.kind === "wink") {
+    if (mapped.slot === "wink") {
       this._winkAction = { t: 0, dur: mapped.dur };
       return true;
     }
-    if (mapped.kind === "gaze") {
+    if (mapped.slot === "gaze") {
       if (this.director) this.director.triggerGlance({ key: mapped.key, duration: mapped.dur });
       return true;
     }
-    if (mapped.kind === "gaze_return") {
+    if (mapped.slot === "gaze_return") {
       if (this.director) {
         this.director.gazeKey = null;
         this.director.gazeWeight = 0;
       }
       return true;
     }
-    if (mapped.kind === "motion") {
+    if (mapped.slot === "motion") {
       return this.playAction(mapped.id, options);
     }
-    if (mapped.kind === "emo") {
-      const st = clamp(Math.round(mapped.step * clamp(Number(options.strength ?? 1), 0.4, 1)), 1, 5);
-      this._emoPulse = { emo: mapped.emo, step: st, t: 0, dur: mapped.dur };
+    if (mapped.slot === "upper") {
+      this._upperAction = {
+        tile: mapped.tile,
+        t: 0,
+        dur: clamp(Number(options.duration) || mapped.dur, 0.4, 2.2),
+        strength: clamp(Number(options.strength ?? mapped.strength), 0.25, 1.0),
+      };
+      return true;
+    }
+    if (mapped.slot === "lower") {
+      // Lower-face actions apply cleanly when out of speech (never clobbering active lip-sync)
+      this._lowerAction = {
+        tile: mapped.tile,
+        t: 0,
+        dur: clamp(Number(options.duration) || mapped.dur, 0.4, 2.2),
+        strength: clamp(Number(options.strength ?? mapped.strength), 0.25, 1.0),
+      };
       return true;
     }
     return false;
@@ -896,10 +1094,13 @@ export class AvatarController {
   setMouthFromAudioLevel(level) {
     const lvl = clamp(Number(level) || 0, 0, 1);
     this._speechEnergy = lvl;
-    if (lvl < 0.04) this.setViseme("rest", 1.0);
-    else if (lvl < 0.25) this.setViseme("TDNL", 0.7);
-    else if (lvl < 0.55) this.setViseme("E", 0.85);
-    else this.setViseme("A", Math.min(1, lvl * 1.1));
+    if (lvl < 0.04) {
+      this.setMouthTarget({ open: 0, shape: 2.0, pbm: 0, fv: 0, active: false });
+      this.setViseme("rest", 1.0);
+    } else {
+      this.setMouthTarget({ open: lvl * 3.2, shape: 2.0, pbm: 0, fv: 0, active: true });
+      this.setViseme(lvl > 0.5 ? "A" : "E", Math.min(1, lvl * 1.2));
+    }
   }
 
   attachAudioElement(audioEl) {
@@ -925,31 +1126,30 @@ export class AvatarController {
 
   getDebugState() {
     const v = this._curVisemes;
-    const jawOpen = clamp(
-      (v.A || 0) * 0.85 + (v.O || 0) * 0.65 + (v.E || 0) * 0.55 + (v.KGH || 0) * 0.45 +
-      (v.TDNL || 0) * 0.35 + (v.R || 0) * 0.35 + (v.SHZH || 0) * 0.35 + (v.U || 0) * 0.30,
-      0, 1
-    );
-    const pbmPress = clamp((v.PBM || 0) * 0.92, 0, 1);
+    const jawOpen = clamp(this._mouthCur.open / 4.0, 0, 1);
+    const pbmPress = clamp(Math.max(this._mouthCur.pbm, (v.PBM || 0) * 0.92), 0, 1);
     const totalTiles =
       (this._ready ? 3 : 0) +
-      Object.keys(this.manifest?.emotionMap || {}).length +
-      Object.keys(this.manifest?.visemeMap || {}).length +
-      Object.keys(this.manifest?.eyeMap || {}).length;
+      Object.keys(this.manifest?.upperMap || {}).length +
+      Object.keys(this.manifest?.lowerMap || {}).length;
     return {
       ready: this._ready,
-      engine: "jess-v3-dense-liveportrait",
+      engine: "jess-v4-gpu-optical-flow",
       fps: this._fps,
       loadedImages: this._ready ? Math.max(100, totalTiles) : 0,
       loadedTiles: this._ready ? totalTiles : 0,
       dialogueState: this._dialogueState,
       emotion: this._curEmotion,
       targetEmotion: this._targetEmotion,
-      emotionStep: Math.round(this._curStep),
-      targetStep: this._targetStep,
-      targetEmotions: { [this._targetEmotion]: this._targetStep / 5 },
-      viseme: this._activeVisemeTile || "rest",
-      eye: this._activeEyeTile || "open",
+      targetEmotions: { [this._targetEmotion]: this._targetEmotion === "calm" ? 0 : 1 },
+      upperState: { from: this._uFrom, to: this._uTo, t: Number(this._uT.toFixed(2)) },
+      lowerState: { from: this._lFrom, to: this._lTo, t: Number(this._lT.toFixed(2)), speechBlend: Number(this._speechBlend.toFixed(2)) },
+      mouth: {
+        open: Number(this._mouthCur.open.toFixed(2)),
+        shape: Number(this._mouthCur.shape.toFixed(2)),
+        pbm: Number(this._mouthCur.pbm.toFixed(2)),
+        fv: Number(this._mouthCur.fv.toFixed(2)),
+      },
       lastActionId: this._actionLog.length ? this._actionLog[this._actionLog.length - 1].id : null,
       appliedShapes: {
         jawOpen: pbmPress > 0.4 ? 0.02 : Number(jawOpen.toFixed(3)),
@@ -962,74 +1162,71 @@ export class AvatarController {
     };
   }
 
-  // ==================== Step & Zero-Ghosting Compositor ====================
-
-  _isMouthActiveNow() {
-    for (const v of VISEME_LIST) {
-      if (v !== "rest" && (this._curVisemes[v] || 0) > 0.08) return true;
-    }
-    return false;
-  }
+  // ==================== 60 FPS Continuous Step & GPU Render ====================
 
   _step(dt) {
     this._clock += dt;
 
-    // 0. Listening emotion settle timer (brief warm -> calm)
+    // 0. Listening settle timer (brief warm -> calm)
     if (this._listeningResetTimer > 0) {
       this._listeningResetTimer -= dt;
       if (this._listeningResetTimer <= 0 && (this._dialogueState === "listening" || this._dialogueState === "idle")) {
+        this._curEmotion = "calm";
         this._targetEmotion = "calm";
-        this._targetStep = 0;
+        this._setUpperTarget("neutral", 2.8);
+        this._setLowerTarget("m_0_2", 2.8);
       }
     }
 
-    // 1. Update facial action pulse / wink
-    let desiredEmo = this._targetEmotion;
-    let desiredStep = this._targetStep;
-    if (this._emoPulse) {
-      this._emoPulse.t += dt;
-      if (this._emoPulse.t >= this._emoPulse.dur) {
-        this._emoPulse = null;
-      } else {
-        desiredEmo = this._emoPulse.emo;
-        desiredStep = this._emoPulse.step;
-      }
+    // 1. Advance direct A -> B optical-flow emotion transitions (NO dip through neutral!)
+    if (this._uT < 1.0) this._uT = Math.min(1.0, this._uT + this._uSpeed * dt);
+    if (this._lT < 1.0) this._lT = Math.min(1.0, this._lT + this._lSpeed * dt);
+
+    // 2. Advance composable upper/lower/wink card actions
+    if (this._upperAction) {
+      this._upperAction.t += dt;
+      if (this._upperAction.t >= this._upperAction.dur) this._upperAction = null;
+    }
+    if (this._lowerAction) {
+      this._lowerAction.t += dt;
+      if (this._lowerAction.t >= this._lowerAction.dur) this._lowerAction = null;
     }
     if (this._winkAction) {
       this._winkAction.t += dt;
       if (this._winkAction.t >= this._winkAction.dur) this._winkAction = null;
     }
 
-    // 2. Smooth viseme weights
-    const pbmSnap = this._targetVisemes.PBM > 0.4 ? 46.0 : this._visemeSpeed;
-    const vAlpha = 1 - Math.exp(-pbmSnap * dt);
+    // 3. Smooth continuous 2D speech mouth grid parameters (fast natural attack ~45ms, smooth release ~90ms)
+    const openRate = this._mouthTarget.open > this._mouthCur.open ? 24.0 : 14.0;
+    const shapeRate = 18.0;
+    const consRate = 28.0;
+    this._mouthCur.open += (this._mouthTarget.open - this._mouthCur.open) * (1 - Math.exp(-openRate * dt));
+    this._mouthCur.shape += (this._mouthTarget.shape - this._mouthCur.shape) * (1 - Math.exp(-shapeRate * dt));
+    this._mouthCur.pbm += (this._mouthTarget.pbm - this._mouthCur.pbm) * (1 - Math.exp(-consRate * dt));
+    this._mouthCur.fv += (this._mouthTarget.fv - this._mouthCur.fv) * (1 - Math.exp(-consRate * dt));
+
+    // Smoothly glide between out-of-speech expression mouth (0) and 2D speech grid (1)
+    const speechActive = this._mouthTarget.active || this._mouthCur.open > 0.08 || this._mouthCur.pbm > 0.1 || this._mouthCur.fv > 0.1;
+    const sbTarget = speechActive ? 1.0 : 0.0;
+    const sbRate = speechActive ? 16.0 : 8.5;
+    this._speechBlend += (sbTarget - this._speechBlend) * (1 - Math.exp(-sbRate * dt));
+
+    // Legacy viseme weights smoothing
+    const vAlpha = 1 - Math.exp(-28.0 * dt);
     for (const v of VISEME_LIST) {
       this._curVisemes[v] += (this._targetVisemes[v] - this._curVisemes[v]) * vAlpha;
     }
-    const mouthActive = this._isMouthActiveNow();
-    const isSpeaking = this._dialogueState === "speaking" || mouthActive;
 
-    // Cap open-mouth emotions during speech so base face NEVER shows teeth under visemes!
-    if (isSpeaking && (desiredEmo === "happy" || desiredEmo === "surprise")) {
-      desiredStep = Math.min(desiredStep, 3);
-    }
+    // 4. Speech-coupled upper-face brow/eye life (subtle brow lift on stressed syllables!)
+    const isSpeaking = this._dialogueState === "speaking" || speechActive;
+    this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-9.0 * dt));
+    const browTarget =
+      isSpeaking && !this._upperAction && this._curEmotion !== "thinking" && this._curEmotion !== "empathy"
+        ? clamp((this._speechEnergySmooth - 0.18) * 0.42, 0, 0.30)
+        : 0;
+    this._speechBrowSmooth += (browTarget - this._speechBrowSmooth) * (1 - Math.exp(-7.5 * dt));
 
-    // 3. Discrete-step emotion walk (walks cleanly through 0..5 real LivePortrait frames, ZERO crossfade!)
-    const maxDelta = this._stepRate * dt;
-    if (this._curEmotion !== desiredEmo) {
-      if (this._curStep > 0.05) {
-        this._curStep = Math.max(0, this._curStep - maxDelta);
-      } else {
-        this._curStep = 0;
-        this._curEmotion = desiredEmo;
-      }
-    } else {
-      const diff = desiredStep - this._curStep;
-      if (Math.abs(diff) <= maxDelta) this._curStep = desiredStep;
-      else this._curStep += Math.sign(diff) * maxDelta;
-    }
-
-    // 4. Behavior director
+    // 5. Behavior director
     if (this.director) {
       const suggested = this.director.update(dt, {
         isSpeaking,
@@ -1039,7 +1236,7 @@ export class AvatarController {
       if (suggested) this.playAction(suggested.id, suggested.options);
     }
 
-    // 5. Procedural motion action + subtle speech-coupled micro-emphasis (NO head wandering!)
+    // 6. Procedural motion + natural phrasing head motion (very small sway, NO left-right wandering!)
     let mYaw = 0, mPitch = 0, mRoll = 0, mZoom = 0, mShiftX = 0, mShL = 0, mShR = 0;
     if (this._motionAction) {
       const ma = this._motionAction;
@@ -1057,24 +1254,22 @@ export class AvatarController {
       if (u >= 1) this._motionAction = null;
     }
 
-    // Very subtle organic breathing & speech emphasis (keep head sway tiny!)
-    this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-10 * dt));
-    const subtleBreathPitch = Math.sin(this._clock * 1.5) * 0.008;
-    const speechEmphasisPitch = isSpeaking ? -this._speechEnergySmooth * 0.032 * Math.sin(this._clock * 3.8) : 0;
-    const speechEmphasisRoll = isSpeaking ? this._speechEnergySmooth * 0.016 * Math.sin(this._clock * 2.1) : 0;
+    const breathPitch = Math.sin(this._clock * 1.5) * 0.008;
+    const phrasePitch = isSpeaking ? -this._speechEnergySmooth * 0.042 * (0.4 + 0.6 * Math.sin(this._clock * 3.4)) : 0;
+    const phraseRoll = isSpeaking ? this._speechEnergySmooth * 0.022 * Math.sin(this._clock * 1.8) : 0;
     const thinkTilt = this._dialogueState === "thinking" ? 0.032 : 0;
 
-    // 6. Critically-damped spring physics for silky-smooth organic movement
-    const omegaH = 8.5;
-    const omegaB = 7.0;
+    // Critically-damped spring physics
+    const omegaH = 8.2;
+    const omegaB = 6.8;
     [this._headCur.yaw, this._headVel.yaw] = springStep(
       this._headCur.yaw, this._headVel.yaw, this._headTarget.yaw + mYaw, omegaH, dt
     );
     [this._headCur.pitch, this._headVel.pitch] = springStep(
-      this._headCur.pitch, this._headVel.pitch, this._headTarget.pitch + mPitch + subtleBreathPitch + speechEmphasisPitch, omegaH, dt
+      this._headCur.pitch, this._headVel.pitch, this._headTarget.pitch + mPitch + breathPitch + phrasePitch, omegaH, dt
     );
     [this._headCur.roll, this._headVel.roll] = springStep(
-      this._headCur.roll, this._headVel.roll, this._headTarget.roll + mRoll + speechEmphasisRoll + thinkTilt, omegaH, dt
+      this._headCur.roll, this._headVel.roll, this._headTarget.roll + mRoll + phraseRoll + thinkTilt, omegaH, dt
     );
 
     [this._bodyCur.zoom, this._bodyVel.zoom] = springStep(this._bodyCur.zoom, this._bodyVel.zoom, mZoom, omegaB, dt);
@@ -1083,172 +1278,132 @@ export class AvatarController {
     [this._bodyCur.shoulderR, this._bodyVel.shoulderR] = springStep(this._bodyCur.shoulderR, this._bodyVel.shoulderR, mShR, omegaB, dt);
   }
 
-  _selectVisemeTile() {
-    let top1 = null, w1 = 0;
-    for (const v of VISEME_LIST) {
-      if (v === "rest") continue;
-      const w = this._curVisemes[v] || 0;
-      if (w > w1) {
-        top1 = v;
-        w1 = w;
-      }
-    }
-    if (!top1 || w1 <= 0.08) return null;
-
-    if (top1 === "A") return w1 < 0.36 ? "A_33" : w1 < 0.72 ? "A_66" : "A_100";
-    if (top1 === "O") return w1 < 0.36 ? "O_33" : w1 < 0.72 ? "O_66" : "O_100";
-    if (top1 === "U") return w1 < 0.52 ? "U_50" : "U_100";
-    if (top1 === "E") return w1 < 0.52 ? "E_50" : "E_100";
-    if (top1 === "IY") return w1 < 0.52 ? "IY_50" : "IY_100";
-    return top1; // PBM, FV, SHZH, SZC, TDNL, R, KGH
-  }
-
-  _selectEyeTile(emo, emoStep) {
-    if (this._winkAction) {
-      const u = this._winkAction.t / Math.max(0.1, this._winkAction.dur);
-      if (u < 0.22 || u > 0.78) return "wink_50";
-      return "wink_100";
-    }
-    const bp = this.director?.blinkPhase || 0;
-    if (bp > 0.08) {
-      const prefix =
-        emoStep >= 2 && (emo === "warm" || emo === "happy" || emo === "empathy" || emo === "irony")
-          ? "warm"
-          : emoStep >= 2 && emo === "thinking"
-            ? "thinking"
-            : "neutral";
-      const pct = bp < 0.32 ? 25 : bp < 0.58 ? 50 : bp < 0.82 ? 75 : 100;
-      return `${prefix}_blink_${pct}`;
-    }
-    const gk = this.director?.gazeKey;
-    const gw = this.director?.gazeWeight || 0;
-    if (gk && gw > 0.15) {
-      return `${gk}_${gw < 0.58 ? "50" : "100"}`;
-    }
-    return null;
-  }
-
-  _stampOpaqueMasked(atlasImg, sx, sy, box, scratchCanvas, scratchCtx, maskCanvas) {
-    const { x, y, w, h } = box;
-    scratchCtx.clearRect(0, 0, w, h);
-    scratchCtx.globalCompositeOperation = "source-over";
-    scratchCtx.globalAlpha = 1;
-    scratchCtx.drawImage(atlasImg, sx, sy, w, h, 0, 0, w, h);
-    scratchCtx.globalCompositeOperation = "destination-in";
-    scratchCtx.drawImage(maskCanvas, 0, 0, w, h);
-    scratchCtx.globalCompositeOperation = "source-over";
-    this._compCtx.globalAlpha = 1;
-    this._compCtx.drawImage(scratchCanvas, x, y, w, h);
-  }
-
-  _renderComposite() {
-    if (!this.manifest || !this._neutralImg) return false;
-
-    const emo = this._curEmotion;
-    const emoStep = clamp(Math.round(this._curStep), 0, 5);
-    const visTile = this._selectVisemeTile();
-    const eyeTile = this._selectEyeTile(emo, emoStep);
-
-    this._activeVisemeTile = visTile || "rest";
-    this._activeEyeTile = eyeTile || "open";
-
-    const compKey = `${emo}:${emoStep}|${visTile || "none"}|${eyeTile || "none"}`;
-    if (compKey === this._lastCompKey && this._torsoDrawn) {
-      return true; // Dirty-flag hit: skip Canvas2D & GPU texture upload!
-    }
-    this._lastCompKey = compKey;
-    this._texDirty = true;
-
-    const ctx = this._compCtx;
-    ctx.globalAlpha = 1;
-
-    // 1. Base neutral frame + torso extension
-    ctx.drawImage(this._neutralImg, 0, 0, this._baseW, this._baseH);
-    if (!this._torsoDrawn && this._torsoImg) {
-      ctx.drawImage(this._torsoImg, 0, this._baseH, this._baseW, this._extH - this._baseH);
-      this._torsoDrawn = true;
-    }
-
-    // 2. Single discrete real LivePortrait emotion frame (100% opaque — ZERO ghosting!)
-    if (emo !== "calm" && emoStep > 0) {
-      const entry = this.manifest.emotionMap?.[`${emo}_${emoStep}`];
-      const atlasImg = entry ? this._emoAtlases[entry.atlas] : null;
-      if (atlasImg) {
-        this._stampOpaqueMasked(
-          atlasImg, entry.x, entry.y, this.manifest.faceBox,
-          this._faceScratch, this._faceCtx, this._faceMask
-        );
-      }
-    }
-
-    // 3. Single discrete real LivePortrait viseme mouth (100% opaque — ZERO double mouth!)
-    if (visTile && this._visemeAtlas) {
-      const xy = this.manifest.visemeMap?.[visTile];
-      if (xy) {
-        this._stampOpaqueMasked(
-          this._visemeAtlas, xy[0], xy[1], this.manifest.mouthBox,
-          this._mouthScratch, this._mouthCtx, this._mouthMask
-        );
-      }
-    }
-
-    // 4. Single discrete real LivePortrait blink/gaze/wink (100% opaque — ZERO smeared eyelids!)
-    if (eyeTile && this._eyeAtlas) {
-      const xy = this.manifest.eyeMap?.[eyeTile];
-      if (xy) {
-        this._stampOpaqueMasked(
-          this._eyeAtlas, xy[0], xy[1], this.manifest.eyeBox,
-          this._eyeScratch, this._eyeCtx, this._eyeMask
-        );
-      }
-    }
-
-    return true;
+  _evalActionEnvelope(act) {
+    if (!act) return 0;
+    const u = clamp(act.t / Math.max(0.1, act.dur), 0, 1);
+    const env = u < 0.22 ? u / 0.22 : u > 0.72 ? (1 - u) / 0.28 : 1.0;
+    return smoothstep01(env) * act.strength;
   }
 
   _renderFrame() {
-    if (!this._renderComposite()) return;
+    if (!this._ready || !this.manifest) return;
     const breath = 0.5 - 0.5 * Math.cos(this._clock * ((2 * Math.PI) / 4.2));
 
     if (this._glReady && !this._glLost && this._gl && !this._gl.isContextLost()) {
-      this._uploadDepthTexture();
+      this._uploadAllStaticTextures();
       const gl = this._gl;
+      const m = this.manifest;
+      const uMap = m.upperMap;
+      const lMap = m.lowerMap;
+
+      // Resolve upper-face base morph (emotion) + composable upper card action / blink / wink / gaze
+      let uA = uMap[this._uFrom] ?? 0;
+      let uB = uMap[this._uTo] ?? 0;
+      let uT = smoothstep01(this._uT);
+
+      // Composable upper-face card action (e.g. brow.arch, brow.concern, eyes.inspect)
+      if (this._upperAction) {
+        const aW = this._evalActionEnvelope(this._upperAction);
+        if (aW > 0.01) {
+          uA = uB;
+          uB = uMap[this._upperAction.tile] ?? uB;
+          uT = aW;
+        }
+      }
+
+      // Priority eye overlay: wink -> monotonic flow-morphed blink -> subtle gaze
+      let ovIdx = 0;
+      let ovWeight = 0;
+      if (this._winkAction) {
+        const u = clamp(this._winkAction.t / Math.max(0.1, this._winkAction.dur), 0, 1);
+        const env = u < 0.25 ? u / 0.25 : u > 0.70 ? (1 - u) / 0.30 : 1.0;
+        ovIdx = uMap.wink ?? 13;
+        ovWeight = smoothstep01(env);
+      } else if ((this.director?.blinkPhase || 0) > 0.01) {
+        // Continuous monotonic flow-morph across blink_25 -> blink_50 -> blink_75 -> blink_100!
+        const bp = clamp(this.director.blinkPhase, 0, 1);
+        if (bp <= 0.25) {
+          ovIdx = uMap.blink_25;
+          ovWeight = bp / 0.25;
+        } else if (bp <= 0.50) {
+          uA = uMap.blink_25; uB = uMap.blink_50; uT = (bp - 0.25) / 0.25;
+          ovWeight = 0;
+        } else if (bp <= 0.75) {
+          uA = uMap.blink_50; uB = uMap.blink_75; uT = (bp - 0.50) / 0.25;
+          ovWeight = 0;
+        } else {
+          uA = uMap.blink_75; uB = uMap.blink_100; uT = (bp - 0.75) / 0.25;
+          ovWeight = 0;
+        }
+      } else if (this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
+        ovIdx = uMap[this.director.gazeKey] ?? 0;
+        ovWeight = smoothstep01(this.director.gazeWeight);
+      }
+
+      // Resolve lower-face out-of-speech expression + composable lower card action
+      let lA = lMap[this._lFrom] ?? 2;
+      let lB = lMap[this._lTo] ?? 2;
+      let lT = smoothstep01(this._lT);
+      if (this._lowerAction && this._speechBlend < 0.8) {
+        const aW = this._evalActionEnvelope(this._lowerAction);
+        if (aW > 0.01) {
+          lA = lB;
+          lB = lMap[this._lowerAction.tile] ?? lB;
+          lT = aW;
+        }
+      }
+
       gl.useProgram(this._glProg);
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
 
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this._glTex);
-      if (this._texDirty) {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this._compCanvas);
-        this._texDirty = false;
-      }
+      // Bind static textures
+      const bind = (unit, tex) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+      };
+      bind(0, this._textures.base);
+      bind(1, this._textures.depth);
+      bind(2, this._textures.upperTex);
+      bind(3, this._textures.upperFlow);
+      bind(4, this._textures.lowerTex);
+      bind(5, this._textures.lowerFlow);
+
+      const W = 768, H = 1344;
+      const ub = m.upperBox;
+      const lb = m.lowerBox;
 
       gl.uniform2f(this._uLoc.canvasSize, this.canvas.width, this.canvas.height);
-      gl.uniform2f(this._uLoc.imgSize, this._compCanvas.width, this._compCanvas.height);
+      gl.uniform2f(this._uLoc.imgSize, W, H);
       gl.uniform3f(this._uLoc.head, this._headCur.yaw, this._headCur.pitch, this._headCur.roll);
-      gl.uniform4f(
-        this._uLoc.body,
-        this._bodyCur.zoom,
-        this._bodyCur.shiftX,
-        this._bodyCur.shoulderL,
-        this._bodyCur.shoulderR
-      );
+      gl.uniform4f(this._uLoc.body, this._bodyCur.zoom, this._bodyCur.shiftX, this._bodyCur.shoulderL, this._bodyCur.shoulderR);
       gl.uniform1f(this._uLoc.breath, breath);
+      gl.uniform1f(this._uLoc.maxFlowPx, m.maxFlowPx || 16.0);
+
+      gl.uniform4f(this._uLoc.uBoxUv, ub.x / W, ub.y / H, ub.w / W, ub.h / H);
+      gl.uniform2f(this._uLoc.uBoxPx, ub.w, ub.h);
+      gl.uniform2f(this._uLoc.uGrid, m.upperAtlas.cols, m.upperAtlas.rows);
+      gl.uniform4f(this._uLoc.uMorph, uA, uB, uT, ovIdx);
+      gl.uniform2f(this._uLoc.uOv2, ovWeight, this._speechBrowSmooth);
+
+      gl.uniform4f(this._uLoc.lBoxUv, lb.x / W, lb.y / H, lb.w / W, lb.h / H);
+      gl.uniform2f(this._uLoc.lBoxPx, lb.w, lb.h);
+      gl.uniform2f(this._uLoc.lGrid, m.lowerAtlas.cols, m.lowerAtlas.rows);
+      gl.uniform4f(this._uLoc.lSpeech, this._mouthCur.open, this._mouthCur.shape, this._mouthCur.pbm, this._mouthCur.fv);
+      gl.uniform4f(this._uLoc.lExpr, lA, lB, lT, this._speechBlend);
+
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     } else if (this._ctx2d) {
       const ctx = this._ctx2d;
       const cw = this.canvas.width;
       const ch = this.canvas.height;
-      const iw = this._compCanvas.width;
-      const ih = this._compCanvas.height;
       ctx.fillStyle = "#d5d4cf";
       ctx.fillRect(0, 0, cw, ch);
+      const iw = this._baseCanvas.width;
+      const ih = this._baseCanvas.height;
       const scale = cw / iw < ch / ih ? (cw / (iw * 0.96)) : (ch / (ih * 0.80));
       const dw = iw * scale;
       const dh = ih * scale;
-      const dx = (cw - dw) * 0.5;
-      const dy = cw < ch ? ch * 0.08 : ch * 0.04;
-      ctx.drawImage(this._compCanvas, dx, dy, dw, dh);
+      ctx.drawImage(this._baseCanvas, (cw - dw) * 0.5, cw < ch ? ch * 0.08 : ch * 0.04, dw, dh);
     }
   }
 }
