@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261228f";
-import { VisemePlayer } from "./visemes.js?v=20261228f";
+import { AvatarController } from "./avatar.js?v=20261228g";
+import { VisemePlayer } from "./visemes.js?v=20261228g";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261228f";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261228f";
+} from "./expressions.js?v=20261228g";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261228g";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,7 +20,7 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261228f";
+} from "./llm.js?v=20261228g";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/jess_v13";

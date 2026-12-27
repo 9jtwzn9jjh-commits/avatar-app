@@ -18,9 +18,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261228f";
+} from "./behavior_director.js?v=20261228g";
 
-const ASSET_VERSION = "20261228f";
+const ASSET_VERSION = "20261228g";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -695,10 +695,10 @@ export class AvatarController {
     const q = [];
     const emo = this._curEmotion;
     if (emo !== "calm" && this._packs.trans67 && this._packs.trans33) {
-      q.push({ pack: "trans67", emo, spkIdx: exitSpk });
-      q.push({ pack: "trans67", emo, spkIdx: exitSpk });
-      q.push({ pack: "trans33", emo, spkIdx: exitSpk });
-      q.push({ pack: "trans33", emo, spkIdx: exitSpk });
+      for (let k = 0; k < 3; k++) q.push({ pack: "full", emo, spkIdx: exitSpk });
+      for (let k = 0; k < 6; k++) q.push({ pack: "trans67", emo, spkIdx: exitSpk });
+      for (let k = 0; k < 6; k++) q.push({ pack: "trans33", emo, spkIdx: exitSpk });
+      q.push({ pack: "calm", spkIdx: exitSpk });
       q.push({ pack: "calm", spkIdx: exitSpk });
     }
     const exitL1 = s2i[exitSpk]?.[1] ?? 5.0;
@@ -723,6 +723,7 @@ export class AvatarController {
     // Immediately preload all exit frames + upcoming idle frames (zero cache misses on handoff!)
     if (this._packs.calm) this._cache.preload(`calm:${exitSpk}`, this._packs.calm, exitSpk);
     if (emo !== "calm") {
+      if (this._packs[emo]) this._cache.preload(`${emo}:${exitSpk}`, this._packs[emo], exitSpk);
       const ti = this._transIdxFor(emo, exitSpk);
       if (ti >= 0) {
         if (this._packs.trans67) this._cache.preload(`trans67:${ti}`, this._packs.trans67, ti);
@@ -1147,6 +1148,9 @@ export class AvatarController {
       const ex = this._activeExitFrame;
       if (ex.pack === "calm") {
         packName = "calm";
+        idx = ex.spkIdx;
+      } else if (ex.pack === "full") {
+        packName = this._packs[ex.emo] ? ex.emo : "calm";
         idx = ex.spkIdx;
       } else {
         const ti = this._transIdxFor(ex.emo, ex.spkIdx);
