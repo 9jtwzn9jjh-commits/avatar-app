@@ -243,6 +243,7 @@ export class VisemePlayer {
     this._externalEndControlled = true;
     this._startPerfMs = performance.now();
     this._smoothAudioLevel = 0;
+    this.avatar?.setSpeechEnvelope?.(audioEnvelope, envelopeFps || 50, audioEl, audioWindow);
 
     let cumAudioCache = null;
 
@@ -412,6 +413,7 @@ export class VisemePlayer {
     }
     this._smoothAudioLevel = 0;
     this._lastWeights = { rest: 1.0 };
+    this.avatar?.clearSpeechEnvelope?.();
     this.avatar?.setSpeechEnergy?.(0);
     this.avatar?.setVisemeTarget?.({ viseme: "rest", step: 0, active: false });
     if (this.avatar) this.avatar.setViseme("rest", 1.0);
