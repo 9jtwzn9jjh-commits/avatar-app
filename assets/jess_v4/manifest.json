@@ -2,7 +2,7 @@
   "version": "4.0.0",
   "width": 768,
   "height": 1024,
-  "maxFlowPx": 16.0,
+  "maxFlowPx": 24.0,
   "neutral": "neutral.webp",
   "depth": "depth.webp",
   "torsoExt": "torso_ext.webp",

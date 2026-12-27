@@ -13,9 +13,9 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261227j";
+} from "./behavior_director.js?v=20261227k";
 
-const ASSET_VERSION = "20261227j";
+const ASSET_VERSION = "20261227k";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
@@ -223,14 +223,14 @@ uniform vec2 u_imgSize;       // 768, 1344
 uniform vec3 u_head;          // yaw, pitch, roll
 uniform vec4 u_body;          // zoom, shiftX, shoulderL, shoulderR
 uniform float u_breath;       // 0..1
-uniform float u_maxFlowPx;    // 16.0
+uniform float u_maxFlowPx;    // 24.0
 
 // Upper-face uniforms
 uniform vec4 u_uBoxUv;        // x0, y0, w, h in 768x1344 UV
 uniform vec2 u_uBoxPx;        // 384, 212
 uniform vec2 u_uGrid;         // cols=5, rows=5
 uniform vec4 u_uMorph;        // idxA, idxB, tAB, ovIdx
-uniform vec2 u_uOv2;          // ovWeight, speechBrowWeight (morphs subtly toward brow_flash=7)
+uniform vec4 u_uOv2;          // ovWeight, speechBrowWeight, blinkPos (0..1), blink25Idx
 
 // Lower-face uniforms
 uniform vec4 u_lBoxUv;        // x0, y0, w, h in 768x1344 UV
@@ -254,13 +254,18 @@ vec2 decodeFlow(sampler2D fTex, vec2 grid, float idx, vec2 loc, vec2 boxPx) {
   return px / boxPx;
 }
 
-// Direct optical-flow morph between ANY two tiles A and B (zero neutral dip, zero ghosting!)
-vec3 flowMorphPair(sampler2D cTex, sampler2D fTex, vec2 grid, vec2 boxPx, float iA, float iB, float t, vec2 loc) {
+// Symmetric two-sided optical-flow morph between ANY two tiles A and B with controllable sharpness
+vec3 flowMorphPairSharp(
+  sampler2D cTex, sampler2D fTex, vec2 grid, vec2 boxPx,
+  float iA, float iB, float t, float sharpLo, float sharpHi, vec2 loc, out vec2 fOut
+) {
   vec2 pad = 1.0 / boxPx;
   if (t <= 0.001 || abs(iA - iB) < 0.5) {
+    fOut = decodeFlow(fTex, grid, iA, loc, boxPx);
     return texture2D(cTex, tileUv(grid, iA, loc, pad)).rgb;
   }
   if (t >= 0.999) {
+    fOut = decodeFlow(fTex, grid, iB, loc, boxPx);
     return texture2D(cTex, tileUv(grid, iB, loc, pad)).rgb;
   }
   vec2 fA = decodeFlow(fTex, grid, iA, loc, boxPx);
@@ -268,11 +273,14 @@ vec3 flowMorphPair(sampler2D cTex, sampler2D fTex, vec2 grid, vec2 boxPx, float 
   vec2 d = fB - fA;
   vec3 cA = texture2D(cTex, tileUv(grid, iA, loc - d * t, pad)).rgb;
   vec3 cB = texture2D(cTex, tileUv(grid, iB, loc + d * (1.0 - t), pad)).rgb;
-  return mix(cA, cB, t);
+  fOut = mix(fA, fB, t);
+  float tb = smoothstep(sharpLo, sharpHi, t);
+  return mix(cA, cB, tb);
 }
 
 // 2D bilinear optical-flow morph across the 5x5 parametric speech mouth grid (openF x shapeF)
-vec3 sampleSpeechGrid(vec2 loc, float openF, float shapeF, float pbmW, float fvW) {
+// Uses symmetric flow alignment + sharpened cubic blend weights so lips & teeth stay crisp!
+vec3 evalSpeechBase(vec2 loc, float openF, float shapeF, out vec2 fOut) {
   float o = clamp(openF, 0.0, 4.0);
   float s = clamp(shapeF, 0.0, 4.0);
   float o0 = floor(o);
@@ -292,27 +300,116 @@ vec3 sampleSpeechGrid(vec2 loc, float openF, float shapeF, float pbmW, float fvW
   vec2 f10 = decodeFlow(u_lowerFlow, u_lGrid, i10, loc, u_lBoxPx);
   vec2 f11 = decodeFlow(u_lowerFlow, u_lGrid, i11, loc, u_lBoxPx);
   vec2 fT = mix(mix(f00, f01, fs), mix(f10, f11, fs), fo);
+  fOut = fT;
 
   vec2 pad = 1.0 / u_lBoxPx;
   vec3 c00 = texture2D(u_lowerTex, tileUv(u_lGrid, i00, loc + (f00 - fT), pad)).rgb;
   vec3 c01 = texture2D(u_lowerTex, tileUv(u_lGrid, i01, loc + (f01 - fT), pad)).rgb;
   vec3 c10 = texture2D(u_lowerTex, tileUv(u_lGrid, i10, loc + (f10 - fT), pad)).rgb;
   vec3 c11 = texture2D(u_lowerTex, tileUv(u_lGrid, i11, loc + (f11 - fT), pad)).rgb;
-  vec3 col = mix(mix(c00, c01, fs), mix(c10, c11, fs), fo);
 
-  // Smoothly flow-morph into dedicated PBM (tile 25) or FV (tile 26)
-  if (pbmW > 0.01) {
+  float fsB = smoothstep(0.14, 0.86, fs);
+  float foB = smoothstep(0.14, 0.86, fo);
+  return mix(mix(c00, c01, fsB), mix(c10, c11, fsB), foB);
+}
+
+// Speech grid + SYMMETRIC two-sided flow morph into PBM (25) or FV (26)
+vec3 evalSpeechFull(vec2 loc, float openF, float shapeF, float pbmW, float fvW, out vec2 fOut) {
+  vec2 pad = 1.0 / u_lBoxPx;
+  vec2 fBase;
+  vec3 col = evalSpeechBase(loc, openF, shapeF, fBase);
+  fOut = fBase;
+
+  if (pbmW > 0.005) {
     vec2 fP = decodeFlow(u_lowerFlow, u_lGrid, 25.0, loc, u_lBoxPx);
-    vec2 d = fP - fT;
+    vec2 d = fP - fBase;
+    vec2 fTmp;
+    vec3 cS = evalSpeechBase(loc - d * pbmW, openF, shapeF, fTmp);
     vec3 cP = texture2D(u_lowerTex, tileUv(u_lGrid, 25.0, loc + d * (1.0 - pbmW), pad)).rgb;
-    col = mix(col, cP, pbmW);
-  } else if (fvW > 0.01) {
+    col = mix(cS, cP, smoothstep(0.16, 0.84, pbmW));
+    fOut = mix(fBase, fP, pbmW);
+  } else if (fvW > 0.005) {
     vec2 fF = decodeFlow(u_lowerFlow, u_lGrid, 26.0, loc, u_lBoxPx);
-    vec2 d = fF - fT;
+    vec2 d = fF - fBase;
+    vec2 fTmp;
+    vec3 cS = evalSpeechBase(loc - d * fvW, openF, shapeF, fTmp);
     vec3 cF = texture2D(u_lowerTex, tileUv(u_lGrid, 26.0, loc + d * (1.0 - fvW), pad)).rgb;
-    col = mix(col, cF, fvW);
+    col = mix(cS, cF, smoothstep(0.16, 0.84, fvW));
+    fOut = mix(fBase, fF, fvW);
   }
   return col;
+}
+
+// Upper-face base expression + SYMMETRIC two-sided speech-brow + SYMMETRIC two-sided gaze/wink overlay
+vec3 evalUpperBase(vec2 loc, out vec2 fOut) {
+  return flowMorphPairSharp(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, u_uMorph.x, u_uMorph.y, u_uMorph.z, 0.08, 0.92, loc, fOut);
+}
+
+vec3 evalUpperWithBrow(vec2 loc, out vec2 fOut) {
+  vec2 pad = 1.0 / u_uBoxPx;
+  vec2 fBase;
+  vec3 col = evalUpperBase(loc, fBase);
+  fOut = fBase;
+  float sbW = u_uOv2.y;
+  if (sbW > 0.005) {
+    vec2 fBr = decodeFlow(u_upperFlow, u_uGrid, 7.0, loc, u_uBoxPx);
+    vec2 d = fBr - fBase;
+    vec2 fTmp;
+    vec3 cA = evalUpperBase(loc - d * sbW, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, 7.0, loc + d * (1.0 - sbW), pad)).rgb;
+    col = mix(cA, cB, smoothstep(0.12, 0.88, sbW));
+    fOut = mix(fBase, fBr, sbW);
+  }
+  return col;
+}
+
+vec3 evalUpperWithOverlay(vec2 loc, out vec2 fOut) {
+  vec2 pad = 1.0 / u_uBoxPx;
+  vec2 fBase;
+  vec3 col = evalUpperWithBrow(loc, fBase);
+  fOut = fBase;
+  float ovW = u_uOv2.x;
+  if (ovW > 0.005) {
+    float ovIdx = u_uMorph.w;
+    vec2 fOv = decodeFlow(u_upperFlow, u_uGrid, ovIdx, loc, u_uBoxPx);
+    vec2 d = fOv - fBase;
+    vec2 fTmp;
+    vec3 cA = evalUpperWithBrow(loc - d * ovW, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, ovIdx, loc + d * (1.0 - ovW), pad)).rgb;
+    col = mix(cA, cB, smoothstep(0.12, 0.88, ovW));
+    fOut = mix(fBase, fOv, ovW);
+  }
+  return col;
+}
+
+// Crisp, opaque, symmetric two-sided optical-flow blink across open -> blink_25 -> blink_50 -> blink_75 -> blink_100
+vec3 evalUpperFull(vec2 loc) {
+  vec2 pad = 1.0 / u_uBoxPx;
+  float bp = clamp(u_uOv2.z, 0.0, 1.0);
+  if (bp <= 0.005) {
+    vec2 fTmp;
+    return evalUpperWithOverlay(loc, fTmp);
+  }
+  float b25 = u_uOv2.w;
+  float seg = bp * 4.0;
+  vec2 fOut;
+  if (seg <= 1.0) {
+    vec2 fOpen;
+    evalUpperWithOverlay(loc, fOpen);
+    vec2 fB = decodeFlow(u_upperFlow, u_uGrid, b25, loc, u_uBoxPx);
+    vec2 d = fB - fOpen;
+    vec2 fTmp;
+    vec3 cA = evalUpperWithOverlay(loc - d * seg, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, b25, loc + d * (1.0 - seg), pad)).rgb;
+    // Crisp eyelid dominance curve: eliminates translucent iris bleed-through!
+    return mix(cA, cB, smoothstep(0.26, 0.74, seg));
+  } else if (seg <= 2.0) {
+    return flowMorphPairSharp(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, b25, b25 + 1.0, seg - 1.0, 0.26, 0.74, loc, fOut);
+  } else if (seg <= 3.0) {
+    return flowMorphPairSharp(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, b25 + 1.0, b25 + 2.0, seg - 2.0, 0.26, 0.74, loc, fOut);
+  } else {
+    return flowMorphPairSharp(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, b25 + 2.0, b25 + 3.0, seg - 3.0, 0.26, 0.74, loc, fOut);
+  }
 }
 
 float regionMask(vec2 loc, float rx, float ry, float innerR) {
@@ -406,62 +503,38 @@ void main() {
 
   vec3 col = texture2D(u_base, finalUv).rgb;
 
-  // 1. Composable Lower-Face (mouth + jaw + chin + lower cheeks)
+  // 1. Composable Lower-Face (ALL mixes symmetric two-sided flow-warped!)
   vec2 lLoc = (finalUv - u_lBoxUv.xy) / u_lBoxUv.zw;
   if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
     float lm = regionMask(lLoc, 0.48, 0.48, 0.68);
     if (lm > 0.001) {
       float spW = clamp(u_lExpr.w, 0.0, 1.0);
       vec3 lCol;
+      vec2 fTmp;
       if (spW >= 0.995) {
-        lCol = sampleSpeechGrid(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w);
+        lCol = evalSpeechFull(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w, fTmp);
       } else if (spW <= 0.005) {
-        lCol = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, lLoc);
+        lCol = flowMorphPairSharp(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, 0.08, 0.92, lLoc, fTmp);
       } else {
-        vec3 sCol = sampleSpeechGrid(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w);
-        vec3 eCol = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, lLoc);
-        lCol = mix(eCol, sCol, spW);
+        // SYMMETRIC two-sided optical-flow warp between expression mouth and speech mouth!
+        vec2 fExpr, fSpeech;
+        flowMorphPairSharp(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, 0.08, 0.92, lLoc, fExpr);
+        evalSpeechFull(lLoc, u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w, fSpeech);
+        vec2 d = fSpeech - fExpr;
+        vec3 eCol = flowMorphPairSharp(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx, u_lExpr.x, u_lExpr.y, u_lExpr.z, 0.08, 0.92, lLoc - d * spW, fTmp);
+        vec3 sCol = evalSpeechFull(lLoc + d * (1.0 - spW), u_lSpeech.x, u_lSpeech.y, u_lSpeech.z, u_lSpeech.w, fTmp);
+        lCol = mix(eCol, sCol, smoothstep(0.16, 0.84, spW));
       }
       col = mix(col, lCol, lm);
     }
   }
 
-  // 2. Composable Upper-Face (brows + eyes + blinks + subtle gaze + speech-coupled brow life)
+  // 2. Composable Upper-Face (ALL mixes symmetric two-sided flow-warped + crisp opaque blinks!)
   vec2 uLoc = (finalUv - u_uBoxUv.xy) / u_uBoxUv.zw;
   if (uLoc.x > 0.0 && uLoc.x < 1.0 && uLoc.y > 0.0 && uLoc.y < 1.0) {
     float um = regionMask(uLoc, 0.48, 0.47, 0.68);
     if (um > 0.001) {
-      vec3 uCol = flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx, u_uMorph.x, u_uMorph.y, u_uMorph.z, uLoc);
-
-      // Subtle speech-coupled brow engagement (morphs gently toward brow_flash=7 on stressed syllables)
-      float sbW = u_uOv2.y;
-      if (sbW > 0.01) {
-        vec2 fCur = mix(
-          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.x, uLoc, u_uBoxPx),
-          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.y, uLoc, u_uBoxPx),
-          u_uMorph.z
-        );
-        vec2 fBr = decodeFlow(u_upperFlow, u_uGrid, 7.0, uLoc, u_uBoxPx);
-        vec2 d = fBr - fCur;
-        vec3 cBr = texture2D(u_upperTex, tileUv(u_uGrid, 7.0, uLoc + d * (1.0 - sbW), 1.0 / u_uBoxPx)).rgb;
-        uCol = mix(uCol, cBr, sbW);
-      }
-
-      // Priority eye overlay: monotonic flow-morphed blink, wink, or subtle gaze
-      float ovW = u_uOv2.x;
-      if (ovW > 0.01) {
-        float ovIdx = u_uMorph.w;
-        vec2 fCur = mix(
-          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.x, uLoc, u_uBoxPx),
-          decodeFlow(u_upperFlow, u_uGrid, u_uMorph.y, uLoc, u_uBoxPx),
-          u_uMorph.z
-        );
-        vec2 fOv = decodeFlow(u_upperFlow, u_uGrid, ovIdx, uLoc, u_uBoxPx);
-        vec2 d = fOv - fCur;
-        vec3 cOv = texture2D(u_upperTex, tileUv(u_uGrid, ovIdx, uLoc + d * (1.0 - ovW), 1.0 / u_uBoxPx)).rgb;
-        uCol = mix(uCol, cOv, ovW);
-      }
-
+      vec3 uCol = evalUpperFull(uLoc);
       col = mix(col, uCol, um);
     }
   }
@@ -660,11 +733,39 @@ export class AvatarController {
     this._glLost = false;
   }
 
+  _ensureFallback2D() {
+    if (this._ctx2d) return this._ctx2d;
+    // If primary canvas never took WebGL, grab its 2D context directly
+    if (!this._gl) {
+      try {
+        const c = this.canvas.getContext("2d", { alpha: false });
+        if (c) { this._ctx2d = c; return c; }
+      } catch {}
+    }
+    // Otherwise (e.g., webglcontextlost), mount a sibling 2D overlay canvas seamlessly
+    if (!this._fallbackCanvas && this.canvas.parentElement) {
+      const fb = document.createElement("canvas");
+      fb.className = "avatar-fallback-2d";
+      fb.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;";
+      fb.width = this.canvas.width || 768;
+      fb.height = this.canvas.height || 1344;
+      this.canvas.parentElement.appendChild(fb);
+      this._fallbackCanvas = fb;
+      this._ctx2d = fb.getContext("2d", { alpha: false });
+    }
+    if (this._fallbackCanvas) {
+      this._fallbackCanvas.style.display = "block";
+    }
+    return this._ctx2d;
+  }
+
   _handleContextLost(e) {
     e.preventDefault();
     this._glLost = true;
     this._glReady = false;
     this._texturesUploaded = false;
+    this._ensureFallback2D();
+    if (this._ready) this._renderFrame();
   }
 
   _handleContextRestored() {
@@ -672,9 +773,11 @@ export class AvatarController {
     if (this._gl && !this._gl.isContextLost()) {
       try {
         this._setupGlResources(this._gl);
+        if (this._fallbackCanvas) this._fallbackCanvas.style.display = "none";
         if (this._ready) this._renderFrame();
       } catch {
         this._glReady = false;
+        this._ensureFallback2D();
       }
     }
   }
@@ -1311,33 +1414,23 @@ export class AvatarController {
         }
       }
 
-      // Priority eye overlay: wink -> monotonic flow-morphed blink -> subtle gaze
+      // Priority eye overlay: wink or subtle gaze; dedicated crisp symmetric blink via blinkPos!
       let ovIdx = 0;
       let ovWeight = 0;
+      let blinkPos = 0;
       if (this._winkAction) {
         const u = clamp(this._winkAction.t / Math.max(0.1, this._winkAction.dur), 0, 1);
         const env = u < 0.25 ? u / 0.25 : u > 0.70 ? (1 - u) / 0.30 : 1.0;
         ovIdx = uMap.wink ?? 13;
         ovWeight = smoothstep01(env);
-      } else if ((this.director?.blinkPhase || 0) > 0.01) {
-        // Continuous monotonic flow-morph across blink_25 -> blink_50 -> blink_75 -> blink_100!
-        const bp = clamp(this.director.blinkPhase, 0, 1);
-        if (bp <= 0.25) {
-          ovIdx = uMap.blink_25;
-          ovWeight = bp / 0.25;
-        } else if (bp <= 0.50) {
-          uA = uMap.blink_25; uB = uMap.blink_50; uT = (bp - 0.25) / 0.25;
-          ovWeight = 0;
-        } else if (bp <= 0.75) {
-          uA = uMap.blink_50; uB = uMap.blink_75; uT = (bp - 0.50) / 0.25;
-          ovWeight = 0;
-        } else {
-          uA = uMap.blink_75; uB = uMap.blink_100; uT = (bp - 0.75) / 0.25;
-          ovWeight = 0;
+      } else {
+        if (this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
+          ovIdx = uMap[this.director.gazeKey] ?? 0;
+          ovWeight = smoothstep01(this.director.gazeWeight);
         }
-      } else if (this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
-        ovIdx = uMap[this.director.gazeKey] ?? 0;
-        ovWeight = smoothstep01(this.director.gazeWeight);
+        if ((this.director?.blinkPhase || 0) > 0.005) {
+          blinkPos = clamp(this.director.blinkPhase, 0, 1);
+        }
       }
 
       // Resolve lower-face out-of-speech expression + composable lower card action
@@ -1383,7 +1476,7 @@ export class AvatarController {
       gl.uniform2f(this._uLoc.uBoxPx, ub.w, ub.h);
       gl.uniform2f(this._uLoc.uGrid, m.upperAtlas.cols, m.upperAtlas.rows);
       gl.uniform4f(this._uLoc.uMorph, uA, uB, uT, ovIdx);
-      gl.uniform2f(this._uLoc.uOv2, ovWeight, this._speechBrowSmooth);
+      gl.uniform4f(this._uLoc.uOv2, ovWeight, this._speechBrowSmooth, blinkPos, uMap.blink_25 ?? 14);
 
       gl.uniform4f(this._uLoc.lBoxUv, lb.x / W, lb.y / H, lb.w / W, lb.h / H);
       gl.uniform2f(this._uLoc.lBoxPx, lb.w, lb.h);
@@ -1392,18 +1485,80 @@ export class AvatarController {
       gl.uniform4f(this._uLoc.lExpr, lA, lB, lT, this._speechBlend);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    } else if (this._ctx2d) {
-      const ctx = this._ctx2d;
-      const cw = this.canvas.width;
-      const ch = this.canvas.height;
-      ctx.fillStyle = "#d5d4cf";
+    } else {
+      const ctx = this._ensureFallback2D();
+      if (!ctx) return;
+      const targetCanvas = this._fallbackCanvas || this.canvas;
+      if (targetCanvas.width !== this.canvas.width || targetCanvas.height !== this.canvas.height) {
+        targetCanvas.width = this.canvas.width;
+        targetCanvas.height = this.canvas.height;
+      }
+      const cw = targetCanvas.width;
+      const ch = targetCanvas.height;
+      ctx.fillStyle = "#cecdc7";
       ctx.fillRect(0, 0, cw, ch);
       const iw = this._baseCanvas.width;
       const ih = this._baseCanvas.height;
-      const scale = cw / iw < ch / ih ? (cw / (iw * 0.96)) : (ch / (ih * 0.80));
-      const dw = iw * scale;
-      const dh = ih * scale;
-      ctx.drawImage(this._baseCanvas, (cw - dw) * 0.5, cw < ch ? ch * 0.08 : ch * 0.04, dw, dh);
+      const cAsp = cw / Math.max(1, ch);
+      const iAsp = iw / ih;
+      let dx = 0, dy = 0, dw = cw, dh = ch;
+      if (cAsp < 0.60) {
+        dw = cw / 0.96;
+        dh = dw / iAsp;
+        dx = (cw - dw) * 0.5;
+        dy = Math.min(ch - dh, dh * 0.105);
+      } else if (cAsp < 0.90) {
+        dw = cw;
+        dh = dw / iAsp;
+        dx = 0;
+        dy = Math.min(ch - dh, dh * 0.025);
+      } else {
+        dh = ch / 0.80;
+        dw = dh * iAsp;
+        dx = (cw - dw) * 0.5;
+        dy = Math.min(ch - dh, dh * 0.045);
+      }
+      ctx.drawImage(this._baseCanvas, dx, dy, dw, dh);
+      // Animated 2D fallback: composite active upper (blink/expression) & lower (speech/expression) tiles!
+      const m = this.manifest;
+      if (this._lowerTexImg && m?.lowerBox) {
+        const lb = m.lowerBox;
+        const lcols = m.lowerAtlas.cols;
+        let lIdx = m.lowerMap[this._lTo] ?? 2;
+        if (this._speechBlend > 0.35) {
+          if (this._mouthCur.pbm > 0.45) lIdx = 25;
+          else if (this._mouthCur.fv > 0.45) lIdx = 26;
+          else {
+            const o = Math.round(clamp(this._mouthCur.open, 0, 4));
+            const s = Math.round(clamp(this._mouthCur.shape, 0, 4));
+            lIdx = o * 5 + s;
+          }
+        }
+        const sr = Math.floor(lIdx / lcols), sc = lIdx % lcols;
+        ctx.drawImage(
+          this._lowerTexImg,
+          sc * lb.w, sr * lb.h, lb.w, lb.h,
+          dx + (lb.x / iw) * dw, dy + (lb.y / ih) * dh,
+          (lb.w / iw) * dw, (lb.h / ih) * dh
+        );
+      }
+      if (this._upperTexImg && m?.upperBox) {
+        const ub = m.upperBox;
+        const ucols = m.upperAtlas.cols;
+        const bp = this.director?.blinkPhase || 0;
+        let uIdx = m.upperMap[this._uTo] ?? 0;
+        if (bp > 0.15) {
+          const bStep = Math.min(3, Math.floor(bp * 3.99));
+          uIdx = (m.upperMap.blink_25 ?? 14) + bStep;
+        }
+        const sr = Math.floor(uIdx / ucols), sc = uIdx % ucols;
+        ctx.drawImage(
+          this._upperTexImg,
+          sc * ub.w, sr * ub.h, ub.w, ub.h,
+          dx + (ub.x / iw) * dw, dy + (ub.y / ih) * dh,
+          (ub.w / iw) * dw, (ub.h / ih) * dh
+        );
+      }
     }
   }
 }
