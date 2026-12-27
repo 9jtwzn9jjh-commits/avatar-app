@@ -1,152 +1,268 @@
 /**
- * Emotion tag parsing, Russian heuristic fallback, and multi-beat expression scheduler
- * for the 17 ICT-FaceKit emotions in data/expressions.json.
+ * Jess character prompt, emotion/action cue parser, streaming tag stripper,
+ * sentence splitter, and Russian text cue inference fallback.
  */
 
-export const EMOTION_LIST = [
-  "neutral", "warm", "smile", "joy", "excited", "playful",
-  "interest", "surprise", "skeptical", "frown", "doubt",
-  "thinking", "apologetic", "confident", "focus", "concern", "empathy",
+export const VALID_EMOTIONS = [
+  "neutral",
+  "warm",
+  "smile",
+  "joy",
+  "excited",
+  "playful",
+  "interest",
+  "surprise",
+  "skeptical",
+  "frown",
+  "doubt",
+  "thinking",
+  "apologetic",
+  "confident",
+  "focus",
+  "empathy",
 ];
 
-export const EMOTION_SET = new Set(EMOTION_LIST);
+export const VALID_ACTIONS = [
+  "brow.flash",
+  "brow.arch",
+  "brow.knit",
+  "brow.concern",
+  "brow.puzzle",
+  "eyes.open",
+  "eyes.soft",
+  "eyes.wry",
+  "smile.genuine",
+  "smile.polite",
+  "smile.corner",
+  "mouth.ponder",
+  "mouth.doubt",
+  "nose.sceptical",
+  "jaw.drop",
+  "blink",
+  "wink",
+  "gaze.aside",
+  "gaze.recall",
+  "gaze.lower",
+  "gaze.up",
+  "gaze.return",
+  "nod",
+  "head.tilt",
+  "gesture.emphasis",
+];
+
+const VALID_EMOTION_SET = new Set(VALID_EMOTIONS);
+const VALID_ACTION_SET = new Set(VALID_ACTIONS);
+
+const EMOTION_ALIASES = {
+  happy: "joy",
+  glad: "smile",
+  friendly: "warm",
+  kind: "warm",
+  caring: "empathy",
+  sad: "empathy",
+  sorry: "apologetic",
+  curious: "interest",
+  interested: "interest",
+  surprised: "surprise",
+  amazed: "surprise",
+  funny: "playful",
+  ironic: "playful",
+  wry: "playful",
+  serious: "focus",
+  calm: "warm",
+  thoughtful: "thinking",
+  confused: "doubt",
+  uncertain: "doubt",
+  angry: "frown",
+  annoyed: "frown",
+  proud: "confident",
+  sure: "confident",
+  enthusiastic: "excited",
+};
 
 export const EMOTION_LABELS_RU = {
   neutral: "Спокойствие",
   warm: "Теплота",
   smile: "Улыбка",
   joy: "Радость",
-  excited: "Воодушевление",
-  playful: "Игривость",
+  excited: "Восторг",
+  playful: "Ирония",
   interest: "Интерес",
   surprise: "Удивление",
   skeptical: "Скепсис",
-  frown: "Недовольство",
+  frown: "Серьёзность",
   doubt: "Сомнение",
-  thinking: "Раздумье",
-  apologetic: "Извинение",
+  thinking: "Размышление",
+  apologetic: "Сочувствие",
   confident: "Уверенность",
   focus: "Сосредоточенность",
-  concern: "Забота",
-  empathy: "Сочувствие",
+  empathy: "Эмпатия",
 };
 
-const TAG_REGEX = /\[\s*emotion\s*:\s*([a-zA-Z_]+)\s*\]/gi;
+export function normalizeEmotion(raw) {
+  if (!raw) return null;
+  const key = String(raw).trim().toLowerCase();
+  if (VALID_EMOTION_SET.has(key)) return key;
+  if (EMOTION_ALIASES[key]) return EMOTION_ALIASES[key];
+  return null;
+}
 
+export function normalizeAction(raw) {
+  if (!raw) return null;
+  const key = String(raw).trim().toLowerCase();
+  if (VALID_ACTION_SET.has(key)) return key;
+  return null;
+}
+
+/**
+ * System prompt for Jess (character card #9) in a live hands-free Russian voice call.
+ */
 export function buildSystemPrompt() {
   return [
-    "Ты — живой, дружелюбный и выразительный голосовой AI-собеседник с 3D-аватаром. Общайся по-русски, живо и естественно, как в настоящем диалоге.",
-    "Отвечай достаточно кратко (обычно 1–4 предложения), чтобы речь звучала естественно вслух, без длинных списков и markdown-разметки.",
-    "ОБЯЗАТЕЛЬНО начинай каждый ответ с тега эмоции в квадратных скобках, например [emotion:warm] или [emotion:joy].",
-    "В более длинных ответах (2+ предложения) можешь вставлять второй тег эмоции перед предложением, где меняется интонация.",
-    `Доступные эмоции: ${EMOTION_LIST.join(", ")}.`,
-    "Не упоминай сами теги в тексте и не используй звёздочки, решётки или эмодзи вместо тегов.",
+    "Ты — Джесс, живой цифровой собеседник в голосовом звонке. Говоришь только на естественном разговорном русском языке.",
+    "Твой характер: харизматичная, умная, тёплая, уверенная в себе, с лёгкой иронией. Ты внимательно слушаешь, отвечаешь по делу, умеешь мягко пошутить и спокойно возразить, если не согласна.",
+    "Формат речи — живой телефонный разговор:",
+    "- Отвечай коротко и естественно: 1–3 живых фразы, как человек в разговоре. Никаких длинных лекций, списков, markdown, звёздочек, смайликов и канцелярита.",
+    "- Никогда не начинай с шаблонов вроде «Конечно!», «Отличный вопрос!» или «Чем я могу вам помочь?».",
+    "- Перед каждой фразой или сменой настроения обязательно ставь тег эмоции [emotion:НАЗВАНИЕ] из списка: warm, smile, joy, excited, playful, interest, surprise, skeptical, frown, doubt, thinking, apologetic, confident, focus, empathy, neutral.",
+    "- Когда уместно подчеркнуть мысль мимикой или жестом, добавляй рядом тег действия [action:ID] из списка: brow.flash, brow.arch, brow.knit, brow.concern, eyes.open, eyes.soft, eyes.wry, smile.genuine, smile.corner, gaze.recall, gaze.lower, nod, wink, gesture.emphasis.",
+    "- Не ставь больше одного тега действия на фразу. Меняй эмоции естественно по смыслу разговора.",
+    "Пример: [emotion:playful][action:brow.arch] Серьёзно, ты хочешь решить это за пять минут? [emotion:confident][action:gesture.emphasis] Ладно, мы можем попробовать оба варианта и посмотреть, какой сработает быстрее.",
   ].join("\n");
 }
 
 /**
- * Simple Russian heuristic emotion detector when an explicit tag is missing.
+ * Fallback emotion inference from Russian text when model omits emotion tags.
  */
 export function inferRussianEmotion(text, fallback = "warm") {
-  const s = (text || "").toLowerCase();
-  if (!s.trim()) return fallback;
+  const t = (text || "").toLowerCase();
+  if (!t.trim()) return fallback;
 
-  if (/(ого|вау|невероятно|ничего себе|серьёзно\?|серьезно\?|удивительно)/.test(s)) {
+  if (/(ого|ничего себе|неужели|серьёзно?|серьезно?|вот это да|удивительно|вау|не может быть|правда?)/i.test(t)) {
     return "surprise";
   }
-  if (/(ха-ха|хаха|шутк|смешн|прикол|подмиг|хитр)/.test(s)) {
+  if (/(хаха|хех|ахах|шутк|смешн|прикол|ирон|ну конечно|подкол|забавн)/i.test(t)) {
     return "playful";
   }
-  if (/(извини|прости|сожале|виноват|к сожалению)/.test(s)) {
-    return "apologetic";
+  if (/(супер|отлично|круто|класс|ура|потрясающ|прекрасно|восторг|обожаю|блестяще|огонь)/i.test(t)) {
+    return "joy";
   }
-  if (/(понимаю тебя|не переживай|тяжело|сочувств|поддерж|всё наладится|все наладится)/.test(s)) {
+  if (/(жаль|сожалею|извини|прости|сочувствую|понимаю тебя|непросто|тяжело|держись|пережива)/i.test(t)) {
     return "empathy";
   }
-  if (/(осторожн|риск|проблем|тревог|опасн|беспоко)/.test(s)) {
-    return "concern";
-  }
-  if (/(сомнева|не уверен|вряд ли|спорно|хм\b)/.test(s)) {
-    return "doubt";
-  }
-  if (/(серьёзно|ну да|как бы не так|скептич)/.test(s)) {
+  if (/(сомнева|не уверен|вряд ли|спорно|не факт|вопрос спорный|ну не знаю|сомнительн)/i.test(t)) {
     return "skeptical";
   }
-  if (/(подума|разберём|разберем|проанализир|представь|давай посчита)/.test(s)) {
+  if (/(подума|вспомн|давай прикин|хм|интересный момент|если разобраться|погоди|дай секунду)/i.test(t)) {
     return "thinking";
   }
-  if (/(супер|отлично|класс|прекрасно|ура|замечательно|обожаю|восторг)/.test(s)) {
-    return s.includes("!") ? "excited" : "joy";
-  }
-  if (/(привет|здравствуй|рад[а]? |добр|приятно|спасибо|пожалуйста)/.test(s)) {
-    return "warm";
-  }
-  if (/(точно|конечно|уверен|однозначно|гарантир|безусловно|верно)/.test(s)) {
+  if (/(обязательно|точно|уверена|без проблем|договорились|сделаем|решим|план простой|оба варианта|чётко)/i.test(t)) {
     return "confident";
   }
-  if (s.includes("?")) {
+  if (/(привет|здравств|рада|добрый|спасибо|пожалуйста|приятно|хорошо|классная идея)/i.test(t)) {
+    return "smile";
+  }
+  if (t.includes("?")) {
     return "interest";
   }
-  if (s.includes("!")) {
-    return "smile";
+  if (t.includes("!")) {
+    return "excited";
   }
   return fallback;
 }
 
 /**
- * Strip complete [emotion:...] tags and any incomplete trailing [emotion:... during streaming.
+ * Fallback action cue inference from Russian text & emotion.
  */
-export function stripStreamingEmotionTags(rawText) {
-  let out = (rawText || "").replace(TAG_REGEX, "");
-  // Hide incomplete tag at the end of a streaming chunk, e.g. "[emo" or "[emotion:jo"
-  out = out.replace(/\[\s*e(?:m(?:o(?:t(?:i(?:o(?:n(?::[a-zA-Z_]*)?)?)?)?)?)?)?$/i, "");
-  return out.replace(/^\s+/, "").replace(/[ \t]{2,}/g, " ");
+export function inferRussianAction(text, emotion) {
+  const t = (text || "").toLowerCase();
+  if (/(серьёзно|неужели|ого|вау|правда?)/i.test(t) || emotion === "surprise") return "brow.flash";
+  if (/(сомнева|вряд ли|спорно|ну не знаю|разве|серьёзно)/i.test(t) || emotion === "skeptical" || emotion === "doubt") return "brow.arch";
+  if (/(подума|вспомн|хм|прикин|погоди)/i.test(t) || emotion === "thinking") return "gaze.recall";
+  if (/(шутк|хаха|хех|подкол|ну конечно)/i.test(t) || emotion === "playful") return "eyes.wry";
+  if (/(жаль|понимаю|тяжело|непросто|сочувствую)/i.test(t) || emotion === "empathy" || emotion === "apologetic") return "brow.concern";
+  if (/(оба варианта|именно|точно|главное|давай так|попробовать)/i.test(t) || emotion === "confident") return "gesture.emphasis";
+  if (/(привет|рада|спасибо)/i.test(t) || emotion === "smile" || emotion === "joy") return "smile.genuine";
+  if (t.includes("?") || emotion === "interest") return "head.tilt";
+  if (emotion === "focus" || emotion === "frown") return "brow.knit";
+  return null;
 }
 
 /**
- * Parse [emotion:NAME] tags from a full reply, returning clean text and
- * character-indexed emotion cues for real-time facial expression changes.
+ * Strip complete and incomplete trailing [emotion:...] / [action:...] tags
+ * during live token streaming so raw tags never flash on screen.
+ */
+export function stripStreamingEmotionTags(rawText) {
+  return (rawText || "")
+    .replace(/\[(?:emotion|action)\s*:\s*[a-zA-Z0-9._-]+\s*\]/gi, "")
+    .replace(/\[(?:emotion|action)?[^\]]*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * Parse a reply containing [emotion:name] and [action:id] tags into:
+ *   - cleanText: spoken text without tags or markdown artifacts
+ *   - primaryEmotion: initial emotion name
+ *   - cues: Array<{ emotion, action, startChar, endChar, nod }>
  */
 export function parseEmotionReply(rawText) {
-  const input = rawText || "";
-  const rawSegments = [];
-  let lastIndex = 0;
-  let currentEmotion = null;
-
-  TAG_REGEX.lastIndex = 0;
-  let match;
-  while ((match = TAG_REGEX.exec(input)) !== null) {
-    const before = input.slice(lastIndex, match.index);
-    if (before.trim()) {
-      rawSegments.push({ emotion: currentEmotion, text: before });
-    }
-    const candidate = match[1].toLowerCase();
-    currentEmotion = EMOTION_SET.has(candidate) ? candidate : currentEmotion;
-    lastIndex = match.index + match[0].length;
-  }
-
-  const tail = input.slice(lastIndex);
-  if (tail.trim()) {
-    rawSegments.push({ emotion: currentEmotion, text: tail });
-  }
-
-  if (rawSegments.length === 0) {
-    const clean = input.replace(TAG_REGEX, "").trim();
-    const emo = currentEmotion || inferRussianEmotion(clean, "warm");
+  const text = (rawText || "").trim();
+  if (!text) {
     return {
-      cleanText: clean,
-      primaryEmotion: emo,
-      cues: [{ emotion: emo, startChar: 0, endChar: clean.length, nod: false }],
+      cleanText: "",
+      primaryEmotion: "warm",
+      cues: [{ emotion: "warm", action: null, startChar: 0, endChar: 0, nod: false }],
     };
   }
 
-  // Reconstruct cleanText and sentence-level cues so longer replies stay expressive
+  const tagRegex = /\[(emotion|action)\s*:\s*([a-zA-Z0-9._-]+)\s*\]/gi;
+  const segments = [];
+  let pendingEmotion = null;
+  let pendingAction = null;
+  let lastIndex = 0;
+  let match;
+
+  while ((match = tagRegex.exec(text)) !== null) {
+    const chunk = text.slice(lastIndex, match.index);
+    if (chunk.trim()) {
+      segments.push({
+        emotion: pendingEmotion,
+        action: pendingAction,
+        text: chunk,
+      });
+      pendingAction = null;
+    }
+    const kind = match[1].toLowerCase();
+    const val = match[2];
+    if (kind === "emotion") {
+      const norm = normalizeEmotion(val);
+      if (norm) pendingEmotion = norm;
+    } else if (kind === "action") {
+      const normAct = normalizeAction(val);
+      if (normAct) pendingAction = normAct;
+    }
+    lastIndex = tagRegex.lastIndex;
+  }
+
+  const tail = text.slice(lastIndex);
+  if (tail.trim()) {
+    segments.push({
+      emotion: pendingEmotion,
+      action: pendingAction,
+      text: tail,
+    });
+  }
+
   let cleanText = "";
   const cues = [];
 
-  for (let sIdx = 0; sIdx < rawSegments.length; sIdx++) {
-    const seg = rawSegments[sIdx];
-    const segClean = seg.text.replace(/\s+/g, " ").trim();
+  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+    const seg = segments[sIdx];
+    const segClean = seg.text
+      .replace(/[*_`#]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
     if (!segClean) continue;
 
     if (cleanText.length > 0) cleanText += " ";
@@ -154,53 +270,113 @@ export function parseEmotionReply(rawText) {
     cleanText += segClean;
 
     const baseEmotion = seg.emotion || inferRussianEmotion(segClean, "warm");
-
-    // Split long segments into sentences to add subtle expression variety
     const sentences = segClean.match(/[^.!?…]+[.!?…]*/g) || [segClean];
-    if (sentences.length > 1 && !seg.emotion) {
-      let localPos = segStart;
-      for (let j = 0; j < sentences.length; j++) {
-        const sent = sentences[j].trim();
-        if (!sent) continue;
-        const pos = cleanText.indexOf(sent, localPos);
-        const startChar = pos >= 0 ? pos : localPos;
-        const sentEmo = inferRussianEmotion(sent, baseEmotion);
-        cues.push({
-          emotion: sentEmo,
-          startChar,
-          endChar: startChar + sent.length,
-          nod: j > 0 && (sentEmo === "confident" || sentEmo === "warm" || sentEmo === "smile"),
-        });
-        localPos = startChar + sent.length;
-      }
-    } else if (sentences.length > 1) {
-      // Explicit tag was provided for this segment; keep it on the first sentence
-      // and allow gentle natural shifts on subsequent sentences if clearly cued.
-      let localPos = segStart;
-      for (let j = 0; j < sentences.length; j++) {
-        const sent = sentences[j].trim();
-        if (!sent) continue;
-        const pos = cleanText.indexOf(sent, localPos);
-        const startChar = pos >= 0 ? pos : localPos;
-        const sentEmo = j === 0 ? baseEmotion : inferRussianEmotion(sent, baseEmotion);
-        cues.push({
-          emotion: sentEmo,
-          startChar,
-          endChar: startChar + sent.length,
-          nod: j > 0,
-        });
-        localPos = startChar + sent.length;
-      }
-    } else {
+
+    let localPos = segStart;
+    for (let j = 0; j < sentences.length; j++) {
+      const sent = sentences[j].trim();
+      if (!sent) continue;
+      const pos = cleanText.indexOf(sent, localPos);
+      const startChar = pos >= 0 ? pos : localPos;
+      const sentEmo = j === 0 && seg.emotion ? baseEmotion : inferRussianEmotion(sent, baseEmotion);
+      const sentAct = j === 0 && seg.action ? seg.action : inferRussianAction(sent, sentEmo);
       cues.push({
-        emotion: baseEmotion,
-        startChar: segStart,
-        endChar: segStart + segClean.length,
-        nod: sIdx > 0,
+        emotion: sentEmo,
+        action: sentAct,
+        startChar,
+        endChar: startChar + sent.length,
+        nod: (sIdx > 0 || j > 0) && (sentEmo === "confident" || sentEmo === "warm" || sentEmo === "smile"),
       });
+      localPos = startChar + sent.length;
     }
   }
 
-  const primaryEmotion = cues[0]?.emotion || "warm";
-  return { cleanText, primaryEmotion, cues };
+  if (!cues.length) {
+    const emo = inferRussianEmotion(cleanText, "warm");
+    cues.push({
+      emotion: emo,
+      action: inferRussianAction(cleanText, emo),
+      startChar: 0,
+      endChar: cleanText.length,
+      nod: false,
+    });
+  }
+
+  return {
+    cleanText,
+    primaryEmotion: cues[0].emotion,
+    cues,
+  };
+}
+
+/**
+ * Incremental sentence splitter for low-latency streaming TTS.
+ * Feeds raw streamed text (which may include [emotion:...]/[action:...] tags),
+ * and emits complete parsed sentences as soon as sentence boundaries settle.
+ */
+export class StreamingSentenceEmitter {
+  constructor() {
+    this._raw = "";
+    this._emittedRawIndex = 0;
+    this._carryEmotion = "warm";
+  }
+
+  /**
+   * Append newly received raw full text (or delta) and return any newly completed sentences.
+   */
+  pushFullRaw(fullRaw) {
+    this._raw = fullRaw || "";
+    const results = [];
+
+    while (true) {
+      const slice = this._raw.slice(this._emittedRawIndex);
+      // Do not cut inside an unclosed tag
+      const openBracket = slice.lastIndexOf("[");
+      const closeBracket = slice.lastIndexOf("]");
+      const safeSlice = openBracket > closeBracket ? slice.slice(0, openBracket) : slice;
+
+      // Look for a sentence terminator followed by whitespace (or next tag)
+      const boundaryRegex = /([.!?…]+)(?=\s+|\[)/g;
+      let match;
+      let cutAt = -1;
+      while ((match = boundaryRegex.exec(safeSlice)) !== null) {
+        const candidate = safeSlice.slice(0, match.index + match[1].length);
+        const cleanCand = stripStreamingEmotionTags(candidate);
+        if (cleanCand.length >= 14) {
+          cutAt = match.index + match[1].length;
+          break;
+        }
+      }
+
+      if (cutAt < 0) break;
+
+      const rawPiece = slice.slice(0, cutAt);
+      this._emittedRawIndex += cutAt;
+      const parsed = this._parseWithCarry(rawPiece);
+      if (parsed.cleanText) results.push(parsed);
+    }
+
+    return results;
+  }
+
+  /**
+   * Flush any remaining text when the LLM stream completes.
+   */
+  flush() {
+    const tail = this._raw.slice(this._emittedRawIndex);
+    this._emittedRawIndex = this._raw.length;
+    if (!tail.trim()) return [];
+    const parsed = this._parseWithCarry(tail);
+    return parsed.cleanText ? [parsed] : [];
+  }
+
+  _parseWithCarry(rawPiece) {
+    const hasExplicitEmo = /\[emotion\s*:/i.test(rawPiece);
+    const prefixed = hasExplicitEmo ? rawPiece : `[emotion:${this._carryEmotion}] ${rawPiece}`;
+    const parsed = parseEmotionReply(prefixed);
+    if (parsed.cues.length) {
+      this._carryEmotion = parsed.cues[parsed.cues.length - 1].emotion;
+    }
+    return parsed;
+  }
 }

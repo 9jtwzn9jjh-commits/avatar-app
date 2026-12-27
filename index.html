@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#101318" />
-  <title>3D-Аватар — Живой диалог</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%231c2029'/%3E%3Ccircle cx='32' cy='32' r='16' fill='%235b8cff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./styles.css?v=20261227c" />
+  <meta name="theme-color" content="#0d1016" />
+  <title>Джесс — Голосовой звонок</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%2314171f'/%3E%3Ccircle cx='32' cy='32' r='15' fill='%2334c77b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css?v=20261227d" />
   <script type="importmap">
     {
       "imports": {
@@ -17,181 +17,256 @@
   </script>
 </head>
 <body>
-  <div class="app-shell">
-    <!-- 3D Avatar Stage -->
-    <section class="avatar-stage" aria-label="3D-аватар">
+  <div class="call-shell" data-call-state="idle">
+    <!-- Full-screen 3D Avatar Stage -->
+    <main class="avatar-stage" id="avatar-stage" aria-label="3D-аватар Джесс">
       <canvas id="avatar-canvas"></canvas>
 
-      <div class="stage-overlay-top">
-        <div class="status-group">
-          <button id="mode-pill" class="pill pill-mode" type="button" title="Открыть настройки">
-            <span class="dot"></span>
-            <span id="mode-label">Демо-режим</span>
+      <!-- Subtle ambient vignette for contrast -->
+      <div class="stage-vignette" aria-hidden="true"></div>
+
+      <!-- Top Floating Bar -->
+      <header class="top-bar">
+        <button id="status-pill" class="status-pill" type="button" title="Статус звонка и настройки">
+          <span class="status-dot" id="status-dot"></span>
+          <span class="status-name">Джесс</span>
+          <span class="status-sep">·</span>
+          <span class="status-text" id="status-text">Готова к звонку</span>
+        </button>
+
+        <div class="top-actions">
+          <button id="chat-toggle-btn" class="circle-btn" type="button" aria-label="Открыть текстовый чат" title="Текстовый чат">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span id="chat-badge" class="badge hidden"></span>
           </button>
-          <span id="emotion-pill" class="pill pill-emotion">Теплота</span>
+
+          <button id="settings-btn" class="circle-btn" type="button" aria-label="Настройки" title="Настройки">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Captions & Audio Activity -->
+      <div class="live-hud" id="live-hud">
+        <div id="caption-box" class="caption-box hidden" role="status" aria-live="polite">
+          <div id="caption-speaker" class="caption-speaker"></div>
+          <div id="caption-text" class="caption-text"></div>
         </div>
 
-        <div class="action-group">
-          <button id="mute-btn" class="icon-btn" type="button" aria-label="Включить или выключить звук" title="Звук">
-            <svg id="icon-sound-on" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <div id="interrupt-hint" class="interrupt-hint hidden">
+          Нажмите на экран или начните говорить, чтобы перебить
+        </div>
+
+        <div id="voice-meter" class="voice-meter hidden" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </div>
+      </div>
+
+      <!-- Bottom Call Controls -->
+      <footer class="call-dock">
+        <!-- Idle Controls (before call starts) -->
+        <div id="idle-controls" class="idle-controls">
+          <button id="start-call-btn" class="call-start-btn" type="button">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+            </svg>
+            <span>Позвонить</span>
+          </button>
+
+          <button id="demo-try-btn" class="demo-pill-btn hidden" type="button">
+            Попробовать демо
+          </button>
+        </div>
+
+        <!-- Active Call Controls -->
+        <div id="active-controls" class="active-controls hidden">
+          <button id="mic-mute-btn" class="dock-btn" type="button" aria-label="Выключить микрофон" title="Микрофон">
+            <svg id="icon-mic-on" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+            <svg id="icon-mic-off" class="hidden" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="1" y1="1" x2="23" y2="23"></line>
+              <path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path>
+              <path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path>
+              <line x1="12" y1="19" x2="12" y2="23"></line>
+              <line x1="8" y1="23" x2="16" y2="23"></line>
+            </svg>
+            <span class="dock-label" id="mic-mute-label">Микрофон</span>
+          </button>
+
+          <button id="end-call-btn" class="dock-btn dock-end" type="button" aria-label="Завершить звонок" title="Завершить звонок">
+            <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path>
+              <line x1="23" y1="1" x2="1" y2="23"></line>
+            </svg>
+          </button>
+
+          <button id="speaker-mute-btn" class="dock-btn" type="button" aria-label="Звук" title="Звук">
+            <svg id="icon-sound-on" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
               <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
               <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
             </svg>
-            <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
               <line x1="23" y1="9" x2="17" y2="15"></line>
               <line x1="17" y1="9" x2="23" y2="15"></line>
             </svg>
-          </button>
-          <button id="settings-btn" class="icon-btn" type="button" aria-label="Настройки" title="Настройки">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
+            <span class="dock-label" id="speaker-mute-label">Звук</span>
           </button>
         </div>
-      </div>
+      </footer>
 
+      <!-- Loading Overlay -->
       <div id="loading-overlay" class="loading-overlay">
         <div class="loading-card">
-          <div class="loading-title">Загрузка 3D-аватара…</div>
+          <div class="spinner"></div>
+          <div id="loading-text" class="loading-text">Загружаю 3D-модель…</div>
           <div class="loading-bar"><div id="loading-fill" class="loading-fill"></div></div>
-          <div id="loading-text" class="loading-sub">Подготовка модели и мимики</div>
         </div>
       </div>
-    </section>
+    </main>
 
-    <!-- Chat Panel -->
-    <section class="chat-panel" aria-label="Чат">
-      <div id="messages" class="messages" role="log" aria-live="polite"></div>
-
-      <div id="demo-chips" class="demo-chips" aria-label="Примеры реплик">
-        <button class="chip" type="button" data-sample="greet">Приветствие</button>
-        <button class="chip" type="button" data-sample="surprise">Удивление</button>
-        <button class="chip" type="button" data-sample="joke">Шутка</button>
-        <button class="chip" type="button" data-sample="empathy">Поддержка</button>
-        <button class="chip" type="button" data-sample="business">Деловой тон</button>
+    <!-- Secondary Text Chat Drawer -->
+    <aside id="chat-drawer" class="chat-drawer hidden" aria-label="Текстовый чат">
+      <div class="drawer-header">
+        <div class="drawer-title">Текстовый чат</div>
+        <button id="chat-close-btn" class="icon-close-btn" type="button" aria-label="Закрыть чат">✕</button>
       </div>
 
-      <form id="chat-form" class="chat-input-bar" autocomplete="off">
-        <button id="mic-btn" class="mic-btn" type="button" aria-label="Голосовой ввод" title="Голосовой ввод (ru-RU)">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
-            <line x1="12" y1="19" x2="12" y2="23"></line>
-            <line x1="8" y1="23" x2="16" y2="23"></line>
-          </svg>
-        </button>
+      <div id="messages" class="messages" aria-live="polite"></div>
 
+      <div id="demo-chips" class="demo-chips hidden">
+        <button class="chip" type="button" data-demo="acceptance">Демо: оба варианта</button>
+        <button class="chip" type="button" data-demo="irony">Демо: ирония</button>
+        <button class="chip" type="button" data-demo="empathy">Демо: поддержка</button>
+      </div>
+
+      <form id="chat-form" class="chat-form" autocomplete="off">
         <input
           id="chat-input"
           class="chat-input"
           type="text"
-          placeholder="Введите фразу для озвучки…"
+          placeholder="Напишите сообщение…"
           enterkeyhint="send"
-          maxlength="1200"
         />
-
         <button id="send-btn" class="send-btn" type="submit" aria-label="Отправить">
-          <svg id="icon-send" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="22" y1="2" x2="11" y2="13"></line>
             <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
           </svg>
-          <svg id="icon-stop" class="hidden" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-            <rect x="6" y="6" width="12" height="12" rx="2"></rect>
-          </svg>
         </button>
       </form>
-    </section>
+    </aside>
+  </div>
+
+  <!-- No-Key Prompt Modal -->
+  <div id="nokey-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="nokey-title">
+    <div class="modal-backdrop" id="nokey-backdrop"></div>
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <h2 id="nokey-title">Нужен API-ключ для звонка</h2>
+        <button id="nokey-close" class="icon-close-btn" type="button" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Чтобы разговаривать с Джесс голосом в реальном времени, укажите ваш API-ключ (рекомендуем Grok или OpenAI — с ними работают и распознавание речи, и живой женский голос). Ключ хранится только на вашем устройстве.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button id="nokey-demo-btn" class="btn-secondary" type="button">Попробовать демо</button>
+        <button id="nokey-settings-btn" class="btn-primary" type="button">Указать ключ</button>
+      </div>
+    </div>
   </div>
 
   <!-- Settings Modal -->
-  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div class="modal-sheet">
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-backdrop" id="settings-backdrop"></div>
+    <div class="modal-card">
       <div class="modal-header">
-        <h2 id="settings-title">Настройки диалога и голоса</h2>
-        <button id="settings-close" class="icon-btn" type="button" aria-label="Закрыть">✕</button>
+        <h2 id="settings-title">Настройки подключения</h2>
+        <button id="settings-close" class="icon-close-btn" type="button" aria-label="Закрыть">✕</button>
       </div>
 
       <div class="modal-body">
         <div class="field">
           <label for="provider-select">Провайдер ИИ</label>
           <select id="provider-select">
-            <option value="xai">Grok (xAI)</option>
-            <option value="openai">OpenAI</option>
+            <option value="xai">Grok (xAI) — голос + микрофон (рекомендуется)</option>
+            <option value="openai">OpenAI — голос + микрофон</option>
             <option value="anthropic">Anthropic (Claude)</option>
             <option value="openrouter">OpenRouter</option>
-            <option value="custom">Свой сервер API</option>
+            <option value="custom">Свой OpenAI-совместимый сервер</option>
           </select>
-          <div id="cors-note" class="field-hint"></div>
+          <p id="cors-note" class="hint"></p>
         </div>
 
         <div id="custom-url-field" class="field hidden">
-          <label for="custom-url-input">Адрес сервера API</label>
-          <input id="custom-url-input" type="url" placeholder="https://openrouter.ai/api/v1" />
+          <label for="custom-url-input">Адрес API (Base URL)</label>
+          <input id="custom-url-input" type="url" placeholder="https://example.com/v1" />
         </div>
 
         <div class="field">
-          <label for="api-key-input">API-ключ (пусто = демо-режим)</label>
-          <div class="input-row">
+          <label for="api-key-input">API-ключ</label>
+          <div class="key-row">
             <input id="api-key-input" type="password" placeholder="xai-..." autocomplete="off" spellcheck="false" />
-            <button id="toggle-key-btn" class="secondary-btn" type="button">Показать</button>
+            <button id="toggle-key-btn" class="btn-secondary btn-small" type="button">Показать</button>
           </div>
-          <div id="detected-provider-hint" class="field-hint accent-hint hidden"></div>
-          <div class="field-hint">
-            Ключ сохраняется только на вашем устройстве и отправляется напрямую выбранному провайдеру.
-          </div>
+          <p id="detected-provider-hint" class="hint hint-accent hidden"></p>
+          <p class="hint">Хранится только локально на вашем устройстве и отправляется напрямую провайдеру.</p>
         </div>
 
         <div class="field">
           <label for="model-input">Модель</label>
-          <div class="input-row">
-            <input id="model-input" type="text" autocomplete="off" spellcheck="false" />
-            <button id="test-conn-btn" class="secondary-btn" type="button">Проверить</button>
+          <div class="voice-row">
+            <input id="model-input" type="text" placeholder="grok-4.7" />
+            <button id="test-conn-btn" class="btn-secondary btn-small" type="button">Проверить</button>
           </div>
-          <div id="conn-status" class="conn-status hidden" role="status" aria-live="polite"></div>
+          <p id="conn-status" class="hint hidden"></p>
         </div>
-
-        <hr class="divider" />
 
         <div class="field">
-          <label for="tts-mode-select">Озвучка</label>
+          <label for="tts-mode-select">Озвучка Джесс</label>
           <select id="tts-mode-select">
-            <option value="auto">Голос ИИ (если доступен), иначе голос устройства</option>
+            <option value="auto">Голос провайдера (если доступен), иначе голос устройства</option>
             <option value="browser">Только голос устройства</option>
           </select>
-          <div id="tts-mode-hint" class="field-hint">
-            Для Grok и OpenAI доступен женский голос по тому же API-ключу.
-          </div>
+          <p id="tts-mode-hint" class="hint"></p>
         </div>
 
-        <div id="provider-voice-field" class="field">
-          <label for="provider-voice-select">Женский голос ИИ</label>
+        <div id="provider-voice-field" class="field hidden">
+          <label for="provider-voice-select">Женский голос провайдера</label>
           <select id="provider-voice-select"></select>
         </div>
 
         <div class="field">
-          <label for="voice-select">Голос устройства (для демо и запаса)</label>
-          <div class="input-row">
+          <label for="voice-select">Резервный голос устройства</label>
+          <div class="voice-row">
             <select id="voice-select"></select>
-            <button id="test-voice-btn" class="secondary-btn" type="button">Проверить</button>
-          </div>
-          <div class="field-hint">
-            По умолчанию выбирается женский русский голос.
+            <button id="test-voice-btn" class="btn-secondary btn-small" type="button">Тест</button>
           </div>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button id="clear-key-btn" class="danger-btn" type="button">Очистить ключ</button>
-        <button id="save-settings-btn" class="primary-btn" type="button">Сохранить</button>
+        <button id="clear-key-btn" class="btn-danger-ghost" type="button">Очистить ключ</button>
+        <button id="save-settings-btn" class="btn-primary" type="button">Сохранить</button>
       </div>
     </div>
   </div>
 
+  <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./src/app.js?v=20261227c"></script>
+  <script type="module" src="./src/app.js?v=20261227d"></script>
 </body>
 </html>

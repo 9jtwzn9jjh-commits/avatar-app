@@ -1,13 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227c";
-import { VisemePlayer, buildVisemeTimeline } from "./visemes.js?v=20261227c";
+import { AvatarController } from "./avatar.js?v=20261227d";
+import { VisemePlayer } from "./visemes.js?v=20261227d";
 import {
-  EMOTION_LABELS_RU,
+  StreamingSentenceEmitter,
   buildSystemPrompt,
-  inferRussianEmotion,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227c";
-import { SpeechManager, VoiceInputManager } from "./speech.js?v=20261227c";
+} from "./expressions.js?v=20261227d";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227d";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -15,50 +14,70 @@ import {
   cleanApiKey,
   detectProviderFromKey,
   loadSettings,
+  providerSupportsStt,
   saveSettings,
   sendChatCompletion,
   testConnection,
-} from "./llm.js?v=20261227c";
+  transcribeAudio,
+} from "./llm.js?v=20261227d";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
 export const AVATAR_MODEL_URL = "./assets/ict_head.glb";
 export const AVATAR_EXPRESSIONS_URL = "./data/expressions.json";
 
 const DEMO_SAMPLES = {
-  greet:
-    "[emotion:warm] Привет! Рада тебя видеть. [emotion:smile] Напиши любую фразу внизу — и я сразу произнесу её вслух с живой мимикой!",
-  surprise:
-    "[emotion:surprise] Ого, это уже работает прямо в браузере на телефоне?! [emotion:joy] Посмотри, как чётко смыкаются губы на словах «мама», «папа» и «привет»!",
-  joke:
-    "[emotion:playful] Знаешь, почему программисты так любят кофе? [emotion:smile] Потому что без него они зависают быстрее старого браузера!",
+  acceptance:
+    "[emotion:thinking][action:brow.arch] Хм, интересный поворот. [emotion:confident][action:gesture.emphasis] Мы можем попробовать оба варианта — и сразу увидим, какой работает быстрее. [emotion:smile][action:smile.genuine] Посмотри, как чётко смыкаются губы на «м», «п» и «б».",
+  irony:
+    "[emotion:playful][action:eyes.wry] Серьёзно, ты хочешь уложить весь план в пять минут? [emotion:smile][action:smile.corner] Ладно, люблю смелые задачи — поехали.",
   empathy:
-    "[emotion:empathy] Если день выдался непростым, не переживай. [emotion:warm] Сделай глубокий вдох — мы спокойно разберём всё по шагам.",
-  business:
-    "[emotion:confident] План понятный и рабочий. [emotion:focus] Добавь API-ключ в настройках — и мы сразу перейдём к полноценному диалогу.",
+    "[emotion:empathy][action:brow.concern] Понимаю, день выдался непростым. [emotion:warm][action:eyes.soft] Не торопись, спокойно разберём всё по шагам.",
 };
 
 const els = {
+  shell: document.querySelector(".call-shell"),
+  stage: document.getElementById("avatar-stage"),
   canvas: document.getElementById("avatar-canvas"),
-  stage: document.querySelector(".avatar-stage"),
   loadingOverlay: document.getElementById("loading-overlay"),
   loadingFill: document.getElementById("loading-fill"),
   loadingText: document.getElementById("loading-text"),
-  modePill: document.getElementById("mode-pill"),
-  modeLabel: document.getElementById("mode-label"),
-  emotionPill: document.getElementById("emotion-pill"),
-  muteBtn: document.getElementById("mute-btn"),
+  statusPill: document.getElementById("status-pill"),
+  statusText: document.getElementById("status-text"),
+  chatToggleBtn: document.getElementById("chat-toggle-btn"),
+  chatBadge: document.getElementById("chat-badge"),
+  settingsBtn: document.getElementById("settings-btn"),
+  captionBox: document.getElementById("caption-box"),
+  captionSpeaker: document.getElementById("caption-speaker"),
+  captionText: document.getElementById("caption-text"),
+  interruptHint: document.getElementById("interrupt-hint"),
+  voiceMeter: document.getElementById("voice-meter"),
+  voiceBars: Array.from(document.querySelectorAll("#voice-meter span")),
+  idleControls: document.getElementById("idle-controls"),
+  startCallBtn: document.getElementById("start-call-btn"),
+  demoTryBtn: document.getElementById("demo-try-btn"),
+  activeControls: document.getElementById("active-controls"),
+  micMuteBtn: document.getElementById("mic-mute-btn"),
+  iconMicOn: document.getElementById("icon-mic-on"),
+  iconMicOff: document.getElementById("icon-mic-off"),
+  micMuteLabel: document.getElementById("mic-mute-label"),
+  endCallBtn: document.getElementById("end-call-btn"),
+  speakerMuteBtn: document.getElementById("speaker-mute-btn"),
   iconSoundOn: document.getElementById("icon-sound-on"),
   iconSoundOff: document.getElementById("icon-sound-off"),
-  settingsBtn: document.getElementById("settings-btn"),
+  speakerMuteLabel: document.getElementById("speaker-mute-label"),
+  chatDrawer: document.getElementById("chat-drawer"),
+  chatCloseBtn: document.getElementById("chat-close-btn"),
   messages: document.getElementById("messages"),
   demoChips: document.getElementById("demo-chips"),
   chatForm: document.getElementById("chat-form"),
   chatInput: document.getElementById("chat-input"),
-  micBtn: document.getElementById("mic-btn"),
-  sendBtn: document.getElementById("send-btn"),
-  iconSend: document.getElementById("icon-send"),
-  iconStop: document.getElementById("icon-stop"),
+  nokeyModal: document.getElementById("nokey-modal"),
+  nokeyBackdrop: document.getElementById("nokey-backdrop"),
+  nokeyClose: document.getElementById("nokey-close"),
+  nokeyDemoBtn: document.getElementById("nokey-demo-btn"),
+  nokeySettingsBtn: document.getElementById("nokey-settings-btn"),
   modal: document.getElementById("settings-modal"),
+  settingsBackdrop: document.getElementById("settings-backdrop"),
   settingsClose: document.getElementById("settings-close"),
   providerSelect: document.getElementById("provider-select"),
   corsNote: document.getElementById("cors-note"),
@@ -89,722 +108,936 @@ if (settings.voiceURI) speech.setVoiceURI(settings.voiceURI);
 const conversation = [];
 let avatar = null;
 let visemePlayer = null;
-let isBusy = false;
-let typingTimer = null;
-let idleResetTimer = null;
-let toastTimer = null;
-let currentAbortController = null;
-let testAbortController = null;
-let activeSpeakSession = 0;
+let callActive = false;
+let callState = "idle"; // 'idle' | 'listening' | 'thinking' | 'speaking'
+let micMuted = false;
+let wakeLock = null;
 
-function showToast(msg, ms = 3600) {
+// Active turn / streaming / sentence playback state
+let turnToken = 0;
+let activeLlmAbort = null;
+let activeSttAbort = null;
+let activePrefetchAbort = null;
+let speechQueue = [];
+let drainingQueue = false;
+let streamFinished = true;
+let captionHideTimer = null;
+let toastTimer = null;
+let meterRafId = null;
+let latestMicLevel = 0;
+
+function hasActiveKey() {
+  return Boolean(cleanApiKey(settings.apiKeys[settings.provider]));
+}
+
+function activeApiKey() {
+  return cleanApiKey(settings.apiKeys[settings.provider]);
+}
+
+function shouldUseProviderTts() {
+  if (settings.ttsMode === "browser") return false;
+  if (!hasActiveKey()) return false;
+  return settings.provider === "xai" || settings.provider === "openai";
+}
+
+function showToast(msg, durationMs = 3400) {
   els.toast.textContent = msg;
   els.toast.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.add("hidden"), ms);
+  toastTimer = setTimeout(() => {
+    els.toast.classList.add("hidden");
+  }, durationMs);
 }
 
-function getActiveApiKey() {
-  return cleanApiKey(settings.apiKeys?.[settings.provider] || "");
-}
-
-function isLiveApiMode() {
-  return getActiveApiKey().length > 0;
-}
-
-function setAvatarEmotion(name, intensity = 1.0, { speed = 7.5, nod = false } = {}) {
-  if (!avatar) return;
-  avatar.setEmotion(name, intensity, { transitionSpeed: speed });
-  if (nod) avatar.nod({ strength: 0.06, duration: 0.44 });
-  els.emotionPill.textContent = EMOTION_LABELS_RU[name] || name;
-}
-
-function scheduleIdleReturn(delayMs = 2600) {
-  clearTimeout(idleResetTimer);
-  idleResetTimer = setTimeout(() => {
-    if (!isBusy && !visemePlayer?.isPlaying) {
-      setAvatarEmotion("warm", 0.55, { speed: 4.0 });
-    }
-  }, delayMs);
-}
-
-function setBusyUI(busy) {
-  isBusy = busy;
-  els.sendBtn.classList.toggle("stop-mode", busy);
-  els.sendBtn.setAttribute("aria-label", busy ? "Остановить" : "Отправить");
-  els.iconSend.classList.toggle("hidden", busy);
-  els.iconStop.classList.toggle("hidden", !busy);
-}
-
-function updateModeUI() {
-  const live = isLiveApiMode();
-  const prov = PROVIDERS[settings.provider] || PROVIDERS.xai;
-  els.modePill.classList.toggle("live", live);
-  els.modeLabel.textContent = live ? prov.label : "Демо-режим";
-  els.demoChips.classList.toggle("hidden", live);
-  els.chatInput.placeholder = live
-    ? "Напишите сообщение…"
-    : "Введите фразу для озвучки…";
-}
-
-function updateMuteUI() {
-  els.iconSoundOn.classList.toggle("hidden", speech.muted);
-  els.iconSoundOff.classList.toggle("hidden", !speech.muted);
-}
-
-function appendMessage(role, text, { rawForReplay = null } = {}) {
-  const div = document.createElement("div");
-  div.className = `msg ${role}`;
-
-  if (role === "assistant") {
-    const textSpan = document.createElement("span");
-    textSpan.className = "msg-text";
-    textSpan.textContent = text;
-    div.appendChild(textSpan);
-
-    if (rawForReplay) {
-      attachReplayButton(div, rawForReplay);
-    }
-  } else {
-    div.textContent = text;
+function showCaption(speaker, text, { autoHideMs = 0 } = {}) {
+  clearTimeout(captionHideTimer);
+  if (!text || !text.trim()) {
+    els.captionBox.classList.add("hidden");
+    return;
   }
+  els.captionSpeaker.textContent = speaker || "";
+  els.captionText.textContent = text.trim();
+  els.captionBox.classList.remove("hidden");
+  if (autoHideMs > 0) {
+    captionHideTimer = setTimeout(() => {
+      if (callState !== "speaking") {
+        els.captionBox.classList.add("hidden");
+      }
+    }, autoHideMs);
+  }
+}
 
+function appendChatMessage(role, text) {
+  const div = document.createElement("div");
+  div.className = `msg msg-${role}`;
+  div.textContent = text;
   els.messages.appendChild(div);
   els.messages.scrollTop = els.messages.scrollHeight;
+  if (els.chatDrawer.classList.contains("hidden") && role === "assistant") {
+    els.chatBadge.classList.remove("hidden");
+  }
   return div;
 }
 
-function attachReplayButton(msgEl, rawReply) {
-  if (msgEl.querySelector(".msg-replay-btn")) return;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "msg-replay-btn";
-  btn.title = "Озвучить ещё раз";
-  btn.setAttribute("aria-label", "Озвучить ещё раз");
-  btn.textContent = "🔊";
-  btn.addEventListener("click", () => {
-    // Cancel any previous speech BEFORE unlocking so unlock is never aborted
-    speech.cancel();
-    visemePlayer?.stop();
-    speech.unlock();
-    if (speech.muted) {
-      speech.setMuted(false);
-      settings.muted = false;
-      saveSettings(settings);
-      updateMuteUI();
-    }
-    speakAndAnimate(rawReply);
-  });
-  msgEl.appendChild(btn);
+function setCallState(nextState) {
+  callState = nextState;
+  els.shell.dataset.callState = nextState;
+  avatar?.setDialogueState?.(nextState);
+
+  if (!callActive && nextState === "idle") {
+    els.statusText.textContent = hasActiveKey() ? "Готова к звонку" : "Демо-режим";
+  } else if (nextState === "listening") {
+    els.statusText.textContent = micMuted ? "Микрофон выкл." : "Слушаю…";
+  } else if (nextState === "thinking") {
+    els.statusText.textContent = "Думает…";
+  } else if (nextState === "speaking") {
+    els.statusText.textContent = "Говорит…";
+  }
+
+  const showInterrupt = nextState === "speaking";
+  els.interruptHint.classList.toggle("hidden", !showInterrupt);
+
+  const showMeter = callActive && !micMuted && (nextState === "listening" || nextState === "speaking");
+  els.voiceMeter.classList.toggle("hidden", !showMeter);
 }
 
-function shouldUseProviderTts(overrideProviderId = null, overrideApiKey = null) {
-  if (speech.muted) return false;
-  const mode = settings.ttsMode || "auto";
-  if (mode === "browser") return false;
-  const provId = overrideProviderId || settings.provider;
-  const key = cleanApiKey(overrideApiKey !== null ? overrideApiKey : getActiveApiKey());
-  return Boolean(key && (provId === "xai" || provId === "openai"));
+function updateControlsUI() {
+  const hasKey = hasActiveKey();
+  els.idleControls.classList.toggle("hidden", callActive);
+  els.activeControls.classList.toggle("hidden", !callActive);
+  els.demoTryBtn.classList.toggle("hidden", callActive || hasKey);
+  els.demoChips.classList.toggle("hidden", hasKey);
+
+  els.micMuteBtn.classList.toggle("is-muted", micMuted);
+  els.iconMicOn.classList.toggle("hidden", micMuted);
+  els.iconMicOff.classList.toggle("hidden", !micMuted);
+  els.micMuteLabel.textContent = micMuted ? "Выкл." : "Микрофон";
+
+  els.speakerMuteBtn.classList.toggle("is-muted", settings.muted);
+  els.iconSoundOn.classList.toggle("hidden", settings.muted);
+  els.iconSoundOff.classList.toggle("hidden", !settings.muted);
+  els.speakerMuteLabel.textContent = settings.muted ? "Без звука" : "Звук";
+
+  setCallState(callState);
+}
+
+// Live audio level meter (drives the 5 subtle bars during listening/speaking)
+function startMeterLoop() {
+  if (meterRafId !== null) return;
+  const weights = [0.55, 0.85, 1.0, 0.8, 0.5];
+  const tick = () => {
+    const level =
+      callState === "speaking"
+        ? speech.getAudioLevel()
+        : callState === "listening" && !micMuted
+          ? latestMicLevel
+          : 0;
+    const t = performance.now() / 160;
+    for (let i = 0; i < els.voiceBars.length; i++) {
+      const wobble = 0.78 + 0.22 * Math.sin(t + i * 1.1);
+      const h = Math.round(5 + Math.min(1, level * 1.45) * 16 * weights[i] * wobble);
+      els.voiceBars[i].style.height = `${h}px`;
+    }
+    meterRafId = requestAnimationFrame(tick);
+  };
+  meterRafId = requestAnimationFrame(tick);
+}
+
+// Screen Wake Lock during active calls
+async function acquireWakeLock() {
+  try {
+    if ("wakeLock" in navigator && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => {
+        wakeLock = null;
+      });
+    }
+  } catch (_) {
+    // unsupported or battery saver
+  }
+}
+
+async function releaseWakeLock() {
+  try {
+    if (wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch (_) {
+    wakeLock = null;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && callActive) {
+    acquireWakeLock();
+  }
+});
+
+// Hands-free Call Microphone Manager
+const callMic = new HandsFreeCallMic({
+  onLevel: (lvl) => {
+    latestMicLevel = lvl;
+    if (callState === "listening" && !micMuted) {
+      avatar?.setUserSpeechLevel?.(lvl);
+    } else {
+      avatar?.setUserSpeechLevel?.(0);
+    }
+  },
+  onSpeechStart: () => {
+    if (callActive && callState === "listening") {
+      els.statusText.textContent = "Слушаю вас…";
+    }
+  },
+  onInterimText: (interim) => {
+    if (callActive && callState === "listening") {
+      showCaption("Вы", interim);
+    }
+  },
+  onBargeIn: () => {
+    if (!callActive) return;
+    interruptAssistant({ fromBargeIn: true });
+  },
+  onAudioUtterance: async (wavBlob) => {
+    if (!callActive || micMuted) return;
+    await handleRecordedUtterance(wavBlob);
+  },
+  onTextUtterance: async (text) => {
+    if (!callActive || micMuted) return;
+    const clean = (text || "").trim();
+    if (!clean) return;
+    await runAssistantTurn(clean);
+  },
+  onError: (msg) => {
+    showToast(msg, 4800);
+    if (callActive && !callMic.active) {
+      endCall({ silentToast: true });
+    }
+  },
+});
+
+async function handleRecordedUtterance(wavBlob) {
+  const myToken = ++turnToken;
+  callMic.setProcessingTurn(true);
+  setCallState("thinking");
+  showCaption("Вы", "Распознаю речь…");
+
+  activeSttAbort?.abort();
+  activeSttAbort = new AbortController();
+
+  try {
+    const { text } = await transcribeAudio({
+      providerId: settings.provider,
+      apiKey: activeApiKey(),
+      customBaseUrl: settings.customBaseUrl,
+      audioBlob: wavBlob,
+      language: "ru",
+      signal: activeSttAbort.signal,
+    });
+
+    if (myToken !== turnToken || !callActive) return;
+
+    const clean = (text || "").trim();
+    // Ignore empty / punctuation-only / noise transcripts
+    if (!clean || clean.replace(/[\s.,!?…-]+/g, "").length < 2) {
+      showCaption("", "");
+      callMic.setProcessingTurn(false);
+      setCallState("listening");
+      return;
+    }
+
+    await runAssistantTurn(clean, { existingToken: myToken });
+  } catch (err) {
+    if (err?.name === "AbortError" || myToken !== turnToken) return;
+
+    // If custom OpenAI-compatible server doesn't support /audio/transcriptions, seamlessly switch to browser SpeechRecognition
+    if (settings.provider === "custom" && (err?.status === 404 || err?.status === 405) && callMic.hasBrowserRecognition) {
+      showToast("Сервер не поддерживает STT — переключаюсь на распознавание браузера.");
+      callMic.setProcessingTurn(false);
+      setCallState("listening");
+      await callMic.switchToBrowserFallback();
+      return;
+    }
+
+    showToast(err?.message || "Не удалось распознать речь. Попробуйте повторить.", 4200);
+    showCaption("", "");
+    if (callActive) {
+      callMic.setProcessingTurn(false);
+      setCallState("listening");
+    }
+  }
 }
 
 /**
- * Speak text with provider neural female Russian TTS (when available) or device voice,
- * driving live 3D visemes and facial expressions.
+ * Stop Jess mid-sentence (on voice barge-in or screen tap), clear queued sentences,
+ * call avatar.interrupt(), and return immediately to listening.
  */
-async function speakAndAnimate(
-  rawReply,
-  {
-    isUserEcho = false,
-    providerId = null,
-    apiKey = null,
-    xaiVoice = null,
-    openaiVoice = null,
-  } = {}
-) {
-  clearTimeout(idleResetTimer);
-  const session = ++activeSpeakSession;
-  // Preserve any in-flight mobile unlock started by the current user gesture
+function interruptAssistant({ fromBargeIn = false } = {}) {
+  turnToken++;
+  activeLlmAbort?.abort();
+  activeLlmAbort = null;
+  activeSttAbort?.abort();
+  activeSttAbort = null;
+  activePrefetchAbort?.abort();
+  activePrefetchAbort = null;
+
+  speechQueue = [];
+  drainingQueue = false;
+  streamFinished = true;
+
   speech.cancel({ preserveUnlock: true });
   visemePlayer?.stop();
+  avatar?.interrupt?.();
 
-  const parsed = parseEmotionReply(rawReply);
-  const cleanText = parsed.cleanText;
-  if (!cleanText) return parsed;
+  callMic.setAvatarSpeaking(false);
+  callMic.setProcessingTurn(false);
 
-  setAvatarEmotion(parsed.primaryEmotion, 1.0, { speed: 8.5, nod: !isUserEcho });
-
-  const onFinish = () => {
-    if (session !== activeSpeakSession) return;
-    visemePlayer?.stop();
-    scheduleIdleReturn(2200);
-  };
-
-  // Muted mode: animate visemes silently without TTS
-  if (speech.muted) {
-    visemePlayer?.start(cleanText, {
-      rate: speech.rate,
-      emotionCues: parsed.cues,
-      onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
-      onComplete: onFinish,
-    });
-    return parsed;
-  }
-
-  // 1. Try provider neural female Russian TTS (xAI / OpenAI) with pre-decoded audio lip-sync
-  const activeProv = providerId || settings.provider;
-  const activeKey = cleanApiKey(apiKey !== null ? apiKey : getActiveApiKey());
-  if (shouldUseProviderTts(activeProv, activeKey)) {
-    const prevPill = els.emotionPill.textContent;
-    els.emotionPill.textContent = "Озвучка…";
-    const ttsRes = await speech.speakWithProviderTTS(cleanText, {
-      providerId: activeProv,
-      apiKey: activeKey,
-      xaiVoice: xaiVoice || settings.xaiVoice || "ara",
-      openaiVoice: openaiVoice || settings.openaiVoice || "nova",
-      onStart: (audioEl) => {
-        if (session !== activeSpeakSession) return;
-        els.emotionPill.textContent = EMOTION_LABELS_RU[parsed.primaryEmotion] || prevPill;
-        visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
-          emotionCues: parsed.cues,
-          onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
-          onComplete: onFinish,
-        });
-      },
-      onEnd: onFinish,
-      onError: (errMsg) => {
-        if (session === activeSpeakSession && errMsg) showToast(errMsg, 4000);
-      },
-    });
-
-    if (session !== activeSpeakSession) return parsed;
-    if (ttsRes.ok) {
-      return parsed;
+  if (callActive) {
+    setCallState("listening");
+    if (fromBargeIn) {
+      showCaption("Вы", "Слушаю…", { autoHideMs: 1400 });
+    } else {
+      showCaption("", "");
     }
-
-    els.emotionPill.textContent = EMOTION_LABELS_RU[parsed.primaryEmotion] || prevPill;
-
-    // Audio is cached in speech._audioCache: let the user tap 🔊 for instant playback
-    if (ttsRes.reason === "autoplay_blocked") {
-      showToast("Звук заблокирован браузером — нажмите 🔊 на сообщении, чтобы прослушать.", 4800);
-      scheduleIdleReturn(2600);
-      return parsed;
-    }
+  } else {
+    setCallState("idle");
+    showCaption("", "");
   }
-
-  // 2. Device SpeechSynthesis fallback (mobile-safe chunking + watchdogs)
-  if (visemePlayer) {
-    visemePlayer.start(cleanText, {
-      rate: speech.rate,
-      emotionCues: parsed.cues,
-      onEmotionCue: (cue) => setAvatarEmotion(cue.emotion, 1.0, { speed: 7.5, nod: !!cue.nod }),
-      onComplete: onFinish,
-    });
-  }
-
-  const browserRes = speech.speakBrowser(cleanText, {
-    onBoundary: (charIndex) => {
-      if (session === activeSpeakSession) visemePlayer?.syncToCharIndex(charIndex);
-    },
-    onEnd: onFinish,
-    onError: (msg) => {
-      if (session !== activeSpeakSession) return;
-      visemePlayer?.setExternalEndControlled(false);
-      if (msg) showToast(msg, 4600);
-    },
-  });
-
-  if (browserRes.warning) {
-    showToast(browserRes.warning, 4200);
-  }
-
-  if (browserRes.started && visemePlayer) {
-    visemePlayer.setExternalEndControlled(true);
-  }
-
-  return parsed;
 }
 
-async function handleUserMessage(text) {
-  const trimmed = (text || "").trim();
-  if (!trimmed || isBusy) return;
+function applyEmotionAndActionCue(cue) {
+  if (!cue || !avatar) return;
+  if (cue.emotion) {
+    avatar.setEmotion(cue.emotion, 1.0, { transitionSpeed: 8.5 });
+  }
+  if (cue.action) {
+    avatar.playAction?.(cue.action);
+  } else if (cue.nod) {
+    avatar.playAction?.("nod");
+  }
+}
 
-  // Cancel any ongoing speech BEFORE unlocking so the new message interrupts cleanly
-  // and unlock() is never aborted.
-  activeSpeakSession++;
-  speech.cancel();
-  visemePlayer?.stop();
-  speech.unlock();
+async function speakSingleSentence(parsed, myToken) {
+  if (myToken !== turnToken) return;
+  const { cleanText, cues } = parsed;
+  if (!cleanText) return;
 
-  els.chatInput.value = "";
-  appendMessage("user", trimmed);
+  setCallState("speaking");
+  callMic.setAvatarSpeaking(true);
+  showCaption("Джесс", cleanText);
 
-  if (!isLiveApiMode()) {
-    const emo = inferRussianEmotion(trimmed, "warm");
-    speakAndAnimate(`[emotion:${emo}] ${trimmed}`, { isUserEcho: true });
+  if (cues.length) {
+    applyEmotionAndActionCue(cues[0]);
+  }
+
+  // Prefetch next sentence in queue while this one plays (zero inter-sentence gap)
+  if (speechQueue.length > 0 && shouldUseProviderTts()) {
+    const nextItem = speechQueue[0];
+    if (nextItem?.cleanText) {
+      activePrefetchAbort?.abort();
+      activePrefetchAbort = new AbortController();
+      speech.prefetchProviderTTS(nextItem.cleanText, {
+        providerId: settings.provider,
+        apiKey: activeApiKey(),
+        xaiVoice: settings.xaiVoice,
+        openaiVoice: settings.openaiVoice,
+        signal: activePrefetchAbort.signal,
+      });
+    }
+  }
+
+  if (settings.muted) {
+    // Visual-only lip-sync when speaker is muted
+    await new Promise((resolve) => {
+      visemePlayer?.start(cleanText, {
+        rate: 1.0,
+        emotionCues: cues,
+        onEmotionCue: applyEmotionAndActionCue,
+        onComplete: resolve,
+      });
+    });
     return;
   }
 
-  // Live API dialogue mode
-  setBusyUI(true);
+  if (shouldUseProviderTts()) {
+    let playbackDoneResolve = null;
+    const playbackDone = new Promise((r) => {
+      playbackDoneResolve = r;
+    });
 
-  setAvatarEmotion("thinking", 1.0, { speed: 6.5 });
-  avatar?.glance({ yaw: 0.13, pitch: 0.04, duration: 0.42 });
+    const res = await speech.speakWithProviderTTS(cleanText, {
+      providerId: settings.provider,
+      apiKey: activeApiKey(),
+      xaiVoice: settings.xaiVoice,
+      openaiVoice: settings.openaiVoice,
+      onStart: (audioEl) => {
+        if (myToken !== turnToken) return;
+        visemePlayer?.startWithAudio(cleanText, audioEl, () => speech.getAudioLevel(), {
+          emotionCues: cues,
+          onEmotionCue: applyEmotionAndActionCue,
+          audioWindow: speech.getAudioWindow(),
+        });
+      },
+      onEnd: () => {
+        visemePlayer?.stop();
+        playbackDoneResolve?.();
+      },
+      onError: () => {
+        visemePlayer?.stop();
+        playbackDoneResolve?.();
+      },
+    });
 
-  conversation.push({ role: "user", content: trimmed });
-  const recentMessages = conversation.slice(-14);
+    if (myToken !== turnToken) return;
+    if (res.ok) {
+      await playbackDone;
+      return;
+    }
+    if (res.reason === "cancelled" || res.reason === "aborted") return;
+    // Otherwise fall through to browser SpeechSynthesis fallback!
+  }
 
-  const provId = settings.provider;
-  const provLabel = (PROVIDERS[provId] || PROVIDERS.xai).label;
-  const botEl = appendMessage("assistant", `Думаю (${provLabel})…`);
-  botEl.classList.add("thinking");
-  const botTextSpan = botEl.querySelector(".msg-text");
+  // Browser SpeechSynthesis fallback (with visual viseme timer fallback if no browser voice fires)
+  await new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      visemePlayer?.stop();
+      resolve();
+    };
 
-  let firstTokenSeen = false;
-  currentAbortController = new AbortController();
+    const br = speech.speakBrowser(cleanText, {
+      onStart: () => {
+        if (myToken !== turnToken) return finish();
+        visemePlayer?.start(cleanText, {
+          rate: 1.02,
+          emotionCues: cues,
+          onEmotionCue: applyEmotionAndActionCue,
+        });
+        visemePlayer?.setExternalEndControlled(true);
+      },
+      onBoundary: (charIndex) => {
+        visemePlayer?.syncToCharIndex(charIndex);
+      },
+      onEnd: finish,
+      onError: finish,
+    });
+
+    if (!br || !br.started) {
+      visemePlayer?.start(cleanText, {
+        rate: 1.02,
+        emotionCues: cues,
+        onEmotionCue: applyEmotionAndActionCue,
+        onComplete: finish,
+      });
+    }
+  });
+}
+
+async function drainSpeechQueue(myToken) {
+  if (drainingQueue) return;
+  drainingQueue = true;
+
+  try {
+    while (myToken === turnToken) {
+      if (speechQueue.length > 0) {
+        const nextParsed = speechQueue.shift();
+        await speakSingleSentence(nextParsed, myToken);
+        continue;
+      }
+      if (streamFinished) break;
+      await new Promise((r) => setTimeout(r, 35));
+    }
+  } finally {
+    drainingQueue = false;
+    if (myToken === turnToken) {
+      callMic.setAvatarSpeaking(false);
+      callMic.setProcessingTurn(false);
+      if (callActive) {
+        setCallState("listening");
+        showCaption("Джесс", els.captionText.textContent, { autoHideMs: 3200 });
+      } else {
+        setCallState("idle");
+        showCaption("Джесс", els.captionText.textContent, { autoHideMs: 3500 });
+      }
+    }
+  }
+}
+
+async function runAssistantTurn(userText, { existingToken = null } = {}) {
+  const myToken = existingToken ?? ++turnToken;
+  activeLlmAbort?.abort();
+  activeLlmAbort = new AbortController();
+  activePrefetchAbort?.abort();
+  activePrefetchAbort = null;
+
+  speech.cancel({ preserveUnlock: true });
+  visemePlayer?.stop();
+  speechQueue = [];
+  drainingQueue = false;
+  streamFinished = false;
+
+  callMic.setProcessingTurn(true);
+  setCallState("thinking");
+  showCaption("Вы", userText);
+  appendChatMessage("user", userText);
+
+  if (!hasActiveKey()) {
+    // Demo fallback if user typed in chat without a key
+    const demoKey = /ирон|шут/i.test(userText)
+      ? "irony"
+      : /тяжел|груст|устал|плох/i.test(userText)
+        ? "empathy"
+        : "acceptance";
+    const parsed = parseEmotionReply(DEMO_SAMPLES[demoKey]);
+    appendChatMessage("assistant", parsed.cleanText);
+    speechQueue.push(parsed);
+    streamFinished = true;
+    await drainSpeechQueue(myToken);
+    return;
+  }
+
+  conversation.push({ role: "user", content: userText });
+  if (conversation.length > 18) conversation.splice(0, conversation.length - 18);
+
+  const assistantBubble = appendChatMessage("assistant", "…");
+  const splitter = new StreamingSentenceEmitter();
+  let rawReply = "";
 
   try {
     const res = await sendChatCompletion({
-      providerId: provId,
-      apiKey: getActiveApiKey(),
-      model: settings.models[provId] || PROVIDERS[provId]?.defaultModel,
+      providerId: settings.provider,
+      apiKey: activeApiKey(),
+      model: settings.models[settings.provider],
       customBaseUrl: settings.customBaseUrl,
-      messages: recentMessages,
+      messages: conversation,
       systemPrompt: buildSystemPrompt(),
-      signal: currentAbortController.signal,
-      onModelFallback: (newModel) => {
-        settings.models[provId] = newModel;
-        saveSettings(settings);
-        showToast(`Модель переключена на доступную: ${newModel}`, 3600);
-      },
-      onToken: (_delta, fullSoFar) => {
-        botEl.classList.remove("thinking");
-        const display = stripStreamingEmotionTags(fullSoFar);
-        botTextSpan.textContent = display || "…";
-        els.messages.scrollTop = els.messages.scrollHeight;
-        if (!firstTokenSeen) {
-          firstTokenSeen = true;
-          const early = parseEmotionReply(fullSoFar);
-          if (early.primaryEmotion) {
-            setAvatarEmotion(early.primaryEmotion, 0.9, { speed: 7.0 });
-          }
+      stream: true,
+      maxTokens: 320,
+      signal: activeLlmAbort.signal,
+      onToken: (_delta, fullRaw) => {
+        if (myToken !== turnToken) return;
+        rawReply = fullRaw;
+        const visible = stripStreamingEmotionTags(fullRaw);
+        if (visible) {
+          assistantBubble.textContent = visible;
+          els.messages.scrollTop = els.messages.scrollHeight;
         }
+
+        const completed = splitter.pushFullRaw(fullRaw);
+        if (completed.length) {
+          for (const sent of completed) speechQueue.push(sent);
+          drainSpeechQueue(myToken);
+        }
+      },
+      onModelFallback: (fallbackModel) => {
+        settings.models[settings.provider] = fallbackModel;
+        saveSettings(settings);
+        showToast(`Переключилась на модель ${fallbackModel}`, 2600);
       },
     });
 
-    botEl.classList.remove("thinking");
-    const rawFull = res.text || "";
-    const parsed = parseEmotionReply(rawFull);
-    const cleanText = parsed.cleanText || "…";
-    botTextSpan.textContent = cleanText;
-    attachReplayButton(botEl, rawFull || cleanText);
-    els.messages.scrollTop = els.messages.scrollHeight;
-    conversation.push({ role: "assistant", content: cleanText });
+    if (myToken !== turnToken) return;
 
-    // Release busy state before speaking so user can interrupt or send next message
-    setBusyUI(false);
-    currentAbortController = null;
+    const finalRaw = res.text || rawReply;
+    // Handle non-streaming fallback or final trailing sentence
+    const more = splitter.pushFullRaw(finalRaw);
+    const tail = splitter.flush();
+    for (const s of [...more, ...tail]) speechQueue.push(s);
 
-    await speakAndAnimate(rawFull || cleanText);
-  } catch (err) {
-    conversation.pop();
-    botEl.remove();
-    setBusyUI(false);
-    currentAbortController = null;
-    if (err?.name !== "AbortError") {
-      appendMessage("error", err?.message || "Произошла ошибка при запросе.");
-      setAvatarEmotion("apologetic", 0.9, { speed: 7.0 });
-      scheduleIdleReturn(3000);
-    } else {
-      setAvatarEmotion("warm", 0.6, { speed: 5.0 });
+    const fullParsed = parseEmotionReply(finalRaw);
+    assistantBubble.textContent = fullParsed.cleanText || "…";
+    if (fullParsed.cleanText) {
+      conversation.push({ role: "assistant", content: fullParsed.cleanText });
     }
+
+    streamFinished = true;
+    await drainSpeechQueue(myToken);
+  } catch (err) {
+    if (err?.name === "AbortError" || myToken !== turnToken) {
+      if (assistantBubble.textContent === "…") assistantBubble.remove();
+      return;
+    }
+    const errMsg = err?.message || "Ошибка связи с моделью.";
+    assistantBubble.className = "msg msg-system";
+    assistantBubble.textContent = errMsg;
+    showToast(errMsg, 4600);
+    streamFinished = true;
+    callMic.setAvatarSpeaking(false);
+    callMic.setProcessingTurn(false);
+    setCallState(callActive ? "listening" : "idle");
   }
 }
 
-// --- Settings Modal ---
-function setConnStatus(type, text) {
-  if (!text) {
-    els.connStatus.className = "conn-status hidden";
-    els.connStatus.textContent = "";
+async function startCall() {
+  // Synchronously unlock iOS audio inside user tap!
+  speech.unlock();
+
+  if (!hasActiveKey()) {
+    openNoKeyModal();
     return;
   }
-  els.connStatus.className = `conn-status ${type}`;
-  els.connStatus.textContent = text;
+
+  const sttMode = providerSupportsStt(settings.provider, settings.customBaseUrl) ? "stt" : "browser";
+  callActive = true;
+  micMuted = false;
+  updateControlsUI();
+  setCallState("listening");
+  showCaption("", "");
+
+  const started = await callMic.start(sttMode);
+  if (!started) {
+    callActive = false;
+    updateControlsUI();
+    setCallState("idle");
+    return;
+  }
+
+  acquireWakeLock();
+  startMeterLoop();
 }
 
-function renderProviderVoiceOptions(provId) {
-  const show = (provId === "xai" || provId === "openai") && els.ttsModeSelect.value !== "browser";
-  els.providerVoiceField.classList.toggle("hidden", !show);
-  if (!show) return;
-
-  const list = provId === "openai" ? OPENAI_FEMALE_VOICES : XAI_FEMALE_VOICES;
-  const selected = provId === "openai" ? settings.openaiVoice : settings.xaiVoice;
-  els.providerVoiceSelect.innerHTML = "";
-  for (const item of list) {
-    const opt = document.createElement("option");
-    opt.value = item.id;
-    opt.textContent = item.label;
-    if (item.id === selected) opt.selected = true;
-    els.providerVoiceSelect.appendChild(opt);
+function endCall({ silentToast = false } = {}) {
+  callActive = false;
+  micMuted = false;
+  callMic.stop();
+  interruptAssistant();
+  releaseWakeLock();
+  updateControlsUI();
+  setCallState("idle");
+  showCaption("", "");
+  if (!silentToast) {
+    showToast("Звонок завершён", 1800);
   }
 }
 
-function renderProviderFields(provId, { keepTypedKey = false } = {}) {
-  const prov = PROVIDERS[provId] || PROVIDERS.xai;
-  els.corsNote.textContent = prov.corsNote;
-  els.apiKeyInput.placeholder = prov.keyPlaceholder;
-  if (!keepTypedKey) {
-    els.apiKeyInput.value = settings.apiKeys[provId] || "";
-  }
-  els.modelInput.value = settings.models[provId] || prov.defaultModel;
-  els.customUrlField.classList.toggle("hidden", provId !== "custom");
-  els.customUrlInput.value = settings.customBaseUrl || "";
-  renderProviderVoiceOptions(provId);
+async function runDemoSample(sampleKey = "acceptance") {
+  speech.unlock();
+  closeNoKeyModal();
+  const raw = DEMO_SAMPLES[sampleKey] || DEMO_SAMPLES.acceptance;
+  const parsed = parseEmotionReply(raw);
+  const myToken = ++turnToken;
+  speech.cancel({ preserveUnlock: true });
+  visemePlayer?.stop();
+  speechQueue = [parsed];
+  drainingQueue = false;
+  streamFinished = true;
+  appendChatMessage("assistant", parsed.cleanText);
+  await drainSpeechQueue(myToken);
 }
 
-function populateVoiceList(voices, selectedURI) {
+// ------------------------------------------------------------------
+// Modals & Settings UI
+// ------------------------------------------------------------------
+
+function openNoKeyModal() {
+  els.nokeyModal.classList.remove("hidden");
+}
+
+function closeNoKeyModal() {
+  els.nokeyModal.classList.add("hidden");
+}
+
+function populateVoiceSelect() {
+  const voices = speech.voices || [];
+  const ruVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("ru"));
+  const list = ruVoices.length ? ruVoices : voices;
+
   els.voiceSelect.innerHTML = "";
-  if (!voices.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "Русский голос по умолчанию";
-    els.voiceSelect.appendChild(opt);
-    return;
-  }
-  for (const v of voices) {
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "";
+  autoOpt.textContent = ruVoices.length
+    ? "Авто (лучший женский русский голос)"
+    : "Авто (голос устройства)";
+  els.voiceSelect.appendChild(autoOpt);
+
+  for (const v of list) {
     const opt = document.createElement("option");
     opt.value = v.voiceURI;
     opt.textContent = `${v.name} (${v.lang})`;
-    if (v.voiceURI === selectedURI) opt.selected = true;
     els.voiceSelect.appendChild(opt);
   }
+  els.voiceSelect.value = settings.voiceURI || "";
 }
 
-function applyModalToSettings() {
-  const rawKey = cleanApiKey(els.apiKeyInput.value);
-  let provId = els.providerSelect.value;
+function syncProviderFields() {
+  const pid = els.providerSelect.value;
+  const cfg = PROVIDERS[pid] || PROVIDERS.xai;
+  els.corsNote.textContent = cfg.corsNote;
+  els.customUrlField.classList.toggle("hidden", pid !== "custom");
+  els.customUrlInput.value = settings.customBaseUrl || "";
+  els.apiKeyInput.placeholder = cfg.keyPlaceholder || "API-ключ";
+  els.apiKeyInput.value = settings.apiKeys[pid] || "";
+  els.modelInput.value = settings.models[pid] || cfg.defaultModel;
+  els.modelInput.placeholder = cfg.defaultModel;
+  els.connStatus.classList.add("hidden");
 
-  const detected = detectProviderFromKey(rawKey);
-  if (detected && provId !== "custom" && detected !== provId) {
-    provId = detected;
-    els.providerSelect.value = provId;
+  const useProvider = els.ttsModeSelect.value !== "browser" && (pid === "xai" || pid === "openai");
+  els.providerVoiceField.classList.toggle("hidden", !useProvider);
+  if (useProvider) {
+    const list = pid === "xai" ? XAI_FEMALE_VOICES : OPENAI_FEMALE_VOICES;
+    els.providerVoiceSelect.innerHTML = "";
+    for (const v of list) {
+      const opt = document.createElement("option");
+      opt.value = v.id;
+      opt.textContent = v.label;
+      els.providerVoiceSelect.appendChild(opt);
+    }
+    els.providerVoiceSelect.value = pid === "xai" ? settings.xaiVoice : settings.openaiVoice;
   }
 
-  settings.provider = provId;
-  settings.apiKeys[provId] = rawKey;
-  settings.models[provId] = els.modelInput.value.trim() || PROVIDERS[provId].defaultModel;
-  if (provId === "custom") {
-    settings.customBaseUrl = els.customUrlInput.value.trim();
-  }
-  settings.ttsMode = els.ttsModeSelect.value === "browser" ? "browser" : "auto";
-  if (provId === "xai" && els.providerVoiceSelect.value) {
-    settings.xaiVoice = els.providerVoiceSelect.value;
-  } else if (provId === "openai" && els.providerVoiceSelect.value) {
-    settings.openaiVoice = els.providerVoiceSelect.value;
-  }
-  settings.voiceURI = els.voiceSelect.value;
-  speech.setVoiceURI(settings.voiceURI);
-  saveSettings(settings);
-  updateModeUI();
-  return provId;
+  els.ttsModeHint.textContent = useProvider
+    ? "Для этого провайдера доступны и распознавание речи (STT), и живой женский голос (TTS)."
+    : "Для этого провайдера используется распознавание браузера и голос устройства.";
 }
 
-function openSettings() {
+function openSettingsModal() {
+  closeNoKeyModal();
   els.providerSelect.value = settings.provider;
   els.ttsModeSelect.value = settings.ttsMode || "auto";
-  renderProviderFields(settings.provider);
-  els.apiKeyInput.type = "password";
-  els.toggleKeyBtn.textContent = "Показать";
-  els.detectedProviderHint.classList.add("hidden");
-  setConnStatus("", "");
+  populateVoiceSelect();
+  syncProviderFields();
   els.modal.classList.remove("hidden");
 }
 
-function closeSettings() {
-  if (testAbortController) {
-    try { testAbortController.abort(); } catch (_) {}
-    testAbortController = null;
-  }
-  // Always save changes (including a pasted API key) when closing settings
-  if (!els.modal.classList.contains("hidden")) {
-    applyModalToSettings();
-  }
+function persistSettingsFromModal() {
+  const pid = els.providerSelect.value;
+  settings.provider = pid;
+  settings.apiKeys[pid] = cleanApiKey(els.apiKeyInput.value);
+  settings.models[pid] = (els.modelInput.value || PROVIDERS[pid].defaultModel).trim();
+  settings.customBaseUrl = els.customUrlInput.value.trim();
+  settings.ttsMode = els.ttsModeSelect.value;
+  if (pid === "xai" && els.providerVoiceSelect.value) settings.xaiVoice = els.providerVoiceSelect.value;
+  if (pid === "openai" && els.providerVoiceSelect.value) settings.openaiVoice = els.providerVoiceSelect.value;
+  settings.voiceURI = els.voiceSelect.value;
+  speech.setVoiceURI(settings.voiceURI);
+  saveSettings(settings);
+  updateControlsUI();
+}
+
+function closeSettingsModal({ persist = true } = {}) {
+  if (persist) persistSettingsFromModal();
   els.modal.classList.add("hidden");
 }
 
-// --- Voice Input (SpeechRecognition ru-RU) ---
-const voiceInput = new VoiceInputManager({
-  onInterim: (text) => {
-    els.chatInput.value = text;
-  },
-  onResult: (text) => {
-    els.chatInput.value = text;
-    handleUserMessage(text);
-  },
-  onStateChange: (listening) => {
-    els.micBtn.classList.toggle("listening", listening);
-    if (listening) {
-      setAvatarEmotion("interest", 0.9, { speed: 7.5 });
-    } else if (!isBusy) {
-      scheduleIdleReturn(1200);
-    }
-  },
-  onError: (msg) => {
-    showToast(msg, 4200);
-  },
+// ------------------------------------------------------------------
+// Event Listeners
+// ------------------------------------------------------------------
+
+els.startCallBtn.addEventListener("click", () => startCall());
+els.demoTryBtn.addEventListener("click", () => runDemoSample("acceptance"));
+els.endCallBtn.addEventListener("click", () => endCall());
+
+els.micMuteBtn.addEventListener("click", () => {
+  micMuted = !micMuted;
+  callMic.setMuted(micMuted);
+  updateControlsUI();
 });
 
-// --- Event Listeners ---
-els.chatForm.addEventListener("submit", (e) => {
+els.speakerMuteBtn.addEventListener("click", () => {
+  settings.muted = !settings.muted;
+  speech.setMuted(settings.muted);
+  saveSettings(settings);
+  updateControlsUI();
+});
+
+// Tapping avatar canvas or caption during speaking/thinking interrupts Jess immediately
+els.canvas.addEventListener("click", () => {
+  if (callState === "speaking" || callState === "thinking") {
+    interruptAssistant({ fromBargeIn: false });
+  }
+});
+els.captionBox.addEventListener("click", () => {
+  if (callState === "speaking" || callState === "thinking") {
+    interruptAssistant({ fromBargeIn: false });
+  }
+});
+
+// Top bar & Drawer
+els.statusPill.addEventListener("click", () => {
+  if (!callActive) openSettingsModal();
+});
+
+els.chatToggleBtn.addEventListener("click", () => {
+  const hidden = els.chatDrawer.classList.toggle("hidden");
+  if (!hidden) {
+    els.chatBadge.classList.add("hidden");
+    els.chatInput.focus();
+  }
+});
+
+els.chatCloseBtn.addEventListener("click", () => {
+  els.chatDrawer.classList.add("hidden");
+});
+
+els.settingsBtn.addEventListener("click", () => openSettingsModal());
+
+els.chatForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (isBusy) {
-    if (currentAbortController) currentAbortController.abort();
-    return;
-  }
-  handleUserMessage(els.chatInput.value);
-});
-
-els.chatInput.addEventListener("input", () => {
-  if (isBusy || visemePlayer?.isPlaying) return;
-  if (els.chatInput.value.trim().length > 0) {
-    setAvatarEmotion("interest", 0.8, { speed: 6.0 });
-    clearTimeout(typingTimer);
-    typingTimer = setTimeout(() => {
-      if (!isBusy && !visemePlayer?.isPlaying) {
-        setAvatarEmotion("warm", 0.55, { speed: 4.5 });
-      }
-    }, 2400);
-  }
-});
-
-els.micBtn.addEventListener("click", () => {
-  // Never call speech.unlock() right before starting mic recognition — on iOS it can
-  // hijack the audio session and prevent SpeechRecognition from capturing audio.
-  if (!voiceInput.listening) {
-    activeSpeakSession++;
-    speech.cancel();
-    visemePlayer?.stop();
-  }
-  voiceInput.toggle();
+  speech.unlock();
+  const text = els.chatInput.value.trim();
+  if (!text) return;
+  els.chatInput.value = "";
+  await runAssistantTurn(text);
 });
 
 els.demoChips.addEventListener("click", (e) => {
-  const btn = e.target.closest(".chip");
-  if (!btn || isBusy) return;
-  const key = btn.dataset.sample;
-  const sample = DEMO_SAMPLES[key];
-  if (!sample) return;
-  activeSpeakSession++;
-  speech.cancel();
-  visemePlayer?.stop();
-  speech.unlock();
-  const parsed = parseEmotionReply(sample);
-  appendMessage("assistant", parsed.cleanText, { rawForReplay: sample });
-  speakAndAnimate(sample);
+  const btn = e.target.closest("[data-demo]");
+  if (!btn) return;
+  runDemoSample(btn.dataset.demo);
 });
 
-els.muteBtn.addEventListener("click", () => {
-  speech.setMuted(!speech.muted);
-  settings.muted = speech.muted;
-  saveSettings(settings);
-  updateMuteUI();
-  showToast(speech.muted ? "Звук выключен (мимика активна)" : "Звук включён", 2000);
-});
+// No-key modal
+els.nokeyClose.addEventListener("click", closeNoKeyModal);
+els.nokeyBackdrop.addEventListener("click", closeNoKeyModal);
+els.nokeySettingsBtn.addEventListener("click", openSettingsModal);
+els.nokeyDemoBtn.addEventListener("click", () => runDemoSample("acceptance"));
 
-els.settingsBtn.addEventListener("click", openSettings);
-els.modePill.addEventListener("click", openSettings);
-els.settingsClose.addEventListener("click", closeSettings);
-els.modal.addEventListener("click", (e) => {
-  if (e.target === els.modal) closeSettings();
+// Settings modal
+els.settingsClose.addEventListener("click", () => closeSettingsModal({ persist: true }));
+els.settingsBackdrop.addEventListener("click", () => closeSettingsModal({ persist: true }));
+els.saveSettingsBtn.addEventListener("click", () => {
+  closeSettingsModal({ persist: true });
+  showToast("Настройки сохранены");
 });
 
 els.providerSelect.addEventListener("change", () => {
-  els.detectedProviderHint.classList.add("hidden");
-  setConnStatus("", "");
-  renderProviderFields(els.providerSelect.value);
+  settings.provider = els.providerSelect.value;
+  syncProviderFields();
 });
 
 els.ttsModeSelect.addEventListener("change", () => {
-  renderProviderVoiceOptions(els.providerSelect.value);
+  settings.ttsMode = els.ttsModeSelect.value;
+  syncProviderFields();
 });
 
 els.apiKeyInput.addEventListener("input", () => {
-  const cleaned = cleanApiKey(els.apiKeyInput.value);
-  const detected = detectProviderFromKey(cleaned);
-  if (detected && els.providerSelect.value !== "custom" && detected !== els.providerSelect.value) {
+  const detected = detectProviderFromKey(els.apiKeyInput.value);
+  if (detected && detected !== els.providerSelect.value) {
     els.providerSelect.value = detected;
-    renderProviderFields(detected, { keepTypedKey: true });
+    settings.provider = detected;
+    settings.apiKeys[detected] = cleanApiKey(els.apiKeyInput.value);
+    syncProviderFields();
+    els.apiKeyInput.value = settings.apiKeys[detected];
     els.detectedProviderHint.textContent = `Определён провайдер: ${PROVIDERS[detected].label}`;
     els.detectedProviderHint.classList.remove("hidden");
-  } else if (!cleaned) {
+  } else {
     els.detectedProviderHint.classList.add("hidden");
   }
 });
 
 els.toggleKeyBtn.addEventListener("click", () => {
-  const isPwd = els.apiKeyInput.type === "password";
-  els.apiKeyInput.type = isPwd ? "text" : "password";
-  els.toggleKeyBtn.textContent = isPwd ? "Скрыть" : "Показать";
+  const isPass = els.apiKeyInput.type === "password";
+  els.apiKeyInput.type = isPass ? "text" : "password";
+  els.toggleKeyBtn.textContent = isPass ? "Скрыть" : "Показать";
+});
+
+els.clearKeyBtn.addEventListener("click", () => {
+  const pid = els.providerSelect.value;
+  settings.apiKeys[pid] = "";
+  els.apiKeyInput.value = "";
+  saveSettings(settings);
+  updateControlsUI();
+  showToast("Ключ очищен");
 });
 
 els.testConnBtn.addEventListener("click", async () => {
-  const key = cleanApiKey(els.apiKeyInput.value);
-  els.apiKeyInput.value = key;
-  const provId = els.providerSelect.value;
-  if (!key) {
-    setConnStatus("error", "Сначала вставьте API-ключ.");
-    return;
-  }
-
-  if (testAbortController) {
-    try { testAbortController.abort(); } catch (_) {}
-  }
-  testAbortController = new AbortController();
-
+  persistSettingsFromModal();
+  const pid = els.providerSelect.value;
+  els.connStatus.className = "hint";
+  els.connStatus.textContent = "Проверяю подключение…";
+  els.connStatus.classList.remove("hidden");
   els.testConnBtn.disabled = true;
-  setConnStatus("", `Проверяю подключение к ${PROVIDERS[provId].label}…`);
-
-  const result = await testConnection({
-    providerId: provId,
-    apiKey: key,
-    model: els.modelInput.value.trim() || PROVIDERS[provId].defaultModel,
-    customBaseUrl: els.customUrlInput.value.trim(),
-    signal: testAbortController.signal,
-  });
-
-  els.testConnBtn.disabled = false;
-  testAbortController = null;
-
-  if (result.ok) {
-    els.modelInput.value = result.model;
-    applyModalToSettings();
-    const extra = result.fellBackTo ? ` (модель переключена на ${result.fellBackTo})` : "";
-    setConnStatus(
-      "ok",
-      `Подключение работает! Модель: ${result.model}, ответ за ${result.latencyMs} мс${extra}. Настройки сохранены.`
-    );
-  } else {
-    setConnStatus("error", result.error);
+  try {
+    const res = await testConnection({
+      providerId: pid,
+      apiKey: settings.apiKeys[pid],
+      model: settings.models[pid],
+      customBaseUrl: settings.customBaseUrl,
+    });
+    if (res.ok) {
+      if (res.fellBackTo) {
+        settings.models[pid] = res.fellBackTo;
+        els.modelInput.value = res.fellBackTo;
+        saveSettings(settings);
+      }
+      els.connStatus.className = "hint hint-ok";
+      els.connStatus.textContent = `Подключено (${res.model}, ${res.latencyMs} мс)`;
+    } else {
+      els.connStatus.className = "hint hint-err";
+      els.connStatus.textContent = res.error;
+    }
+  } finally {
+    els.testConnBtn.disabled = false;
   }
 });
 
 els.testVoiceBtn.addEventListener("click", () => {
-  activeSpeakSession++;
-  speech.cancel();
-  visemePlayer?.stop();
   speech.unlock();
-  if (speech.muted) {
-    speech.setMuted(false);
-    settings.muted = false;
-    saveSettings(settings);
-    updateMuteUI();
-  }
-  speech.setVoiceURI(els.voiceSelect.value);
-  const provId = els.providerSelect.value;
-  const key = cleanApiKey(els.apiKeyInput.value);
-  const xaiV = provId === "xai" ? els.providerVoiceSelect.value : settings.xaiVoice;
-  const oaiV = provId === "openai" ? els.providerVoiceSelect.value : settings.openaiVoice;
-  settings.ttsMode = els.ttsModeSelect.value === "browser" ? "browser" : "auto";
-  speakAndAnimate(
-    "[emotion:warm] Привет! Вот так звучит мой голос. [emotion:smile] Как тебе мимика?",
-    { providerId: provId, apiKey: key, xaiVoice: xaiV, openaiVoice: oaiV }
-  );
+  persistSettingsFromModal();
+  const sample = parseEmotionReply("[emotion:smile][action:smile.genuine] Привет! Я Джесс, готова к разговору.");
+  const myToken = ++turnToken;
+  speechQueue = [sample];
+  drainingQueue = false;
+  streamFinished = true;
+  drainSpeechQueue(myToken);
 });
 
-els.clearKeyBtn.addEventListener("click", () => {
-  const provId = els.providerSelect.value;
-  settings.apiKeys[provId] = "";
-  els.apiKeyInput.value = "";
-  els.detectedProviderHint.classList.add("hidden");
-  setConnStatus("", "");
-  saveSettings(settings);
-  updateModeUI();
-  showToast("API-ключ удалён. Включён демо-режим.");
-});
+speech.onVoicesChanged(() => populateVoiceSelect());
 
-els.saveSettingsBtn.addEventListener("click", () => {
-  speech.unlock();
-  const provId = applyModalToSettings();
-  els.modal.classList.add("hidden");
-  if (testAbortController) {
-    try { testAbortController.abort(); } catch (_) {}
-    testAbortController = null;
-  }
-  showToast(
-    isLiveApiMode()
-      ? `Подключён ${PROVIDERS[provId].label} (${settings.models[provId]})`
-      : "Настройки сохранены (демо-режим)"
-  );
-});
+// ------------------------------------------------------------------
+// Boot 3D Avatar
+// ------------------------------------------------------------------
 
-speech.onVoicesChanged(populateVoiceList);
-populateVoiceList(speech.voices, speech.selectedVoiceURI);
-updateModeUI();
-updateMuteUI();
+async function init() {
+  updateControlsUI();
+  startMeterLoop();
 
-document.addEventListener("visibilitychange", () => {
-  if (!avatar) return;
-  if (document.hidden) avatar.stopLiveLoop();
-  else avatar.startLiveLoop();
-});
+  const rect = els.stage.getBoundingClientRect();
+  avatar = new AvatarController(els.canvas, {
+    width: Math.max(320, Math.round(rect.width)),
+    height: Math.max(320, Math.round(rect.height)),
+  });
+  visemePlayer = new VisemePlayer(avatar);
 
-// --- Initialize 3D Avatar ---
-async function initAvatar() {
+  // Expose debug handle for automated verification & future rig integration
+  window.__avatarApp = {
+    getState: () => ({
+      callActive,
+      callState,
+      micMuted,
+      muted: settings.muted,
+      provider: settings.provider,
+      hasKey: hasActiveKey(),
+      micMode: callMic.mode,
+      avatar: avatar?.getDebugState?.() || null,
+      conversationLength: conversation.length,
+    }),
+    avatar,
+    speech,
+    callMic,
+  };
+
+  const ro = new ResizeObserver(() => {
+    const r = els.stage.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      avatar.resize(Math.round(r.width), Math.round(r.height));
+    }
+  });
+  ro.observe(els.stage);
+
   try {
-    const rect = els.stage.getBoundingClientRect();
-    const w = Math.max(200, Math.round(rect.width));
-    const h = Math.max(200, Math.round(rect.height));
-
-    avatar = new AvatarController(els.canvas, {
-      width: w,
-      height: h,
-      pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+    await avatar.load(AVATAR_MODEL_URL, AVATAR_EXPRESSIONS_URL, (p) => {
+      els.loadingFill.style.width = `${Math.max(15, Math.round(p * 100))}%`;
     });
-
-    await avatar.load(AVATAR_MODEL_URL, AVATAR_EXPRESSIONS_URL, (progress) => {
-      const pct = Math.max(12, Math.round(progress * 100));
-      els.loadingFill.style.width = `${pct}%`;
-      els.loadingText.textContent = `Загрузка модели: ${pct}%`;
-    });
-
-    avatar.resize(w, h);
-    avatar.setEmotion("warm", 0.7);
     avatar.startLiveLoop();
-
-    visemePlayer = new VisemePlayer(avatar);
-
-    const ro = new ResizeObserver((entries) => {
-      const cr = entries[0]?.contentRect;
-      if (cr && cr.width > 10 && cr.height > 10) {
-        avatar.resize(Math.round(cr.width), Math.round(cr.height));
-      }
-    });
-    ro.observe(els.stage);
-
+    avatar.setDialogueState?.("idle");
     els.loadingOverlay.classList.add("hidden");
-
-    appendMessage(
-      "system",
-      isLiveApiMode()
-        ? `Готово к диалогу через ${PROVIDERS[settings.provider].label}. Напишите или надиктуйте сообщение.`
-        : "Демо-режим: напишите любую фразу, и аватар произнесёт её, или нажмите на пример ниже. Для диалога с ИИ добавьте API-ключ в настройках (⚙)."
-    );
   } catch (err) {
-    console.error("Avatar init failed:", err);
-    els.loadingText.textContent = "Не удалось загрузить 3D-модель. Проверьте поддержку 3D в браузере.";
+    els.loadingText.textContent = "Не удалось загрузить 3D-модель. Обновите страницу.";
+    console.error("Avatar load failed:", err);
   }
 }
 
-window.__avatarApp = {
-  getAvatar: () => avatar,
-  getSpeech: () => speech,
-  getDebugState: () => avatar?.getDebugState() || null,
-  getSettings: () => ({ ...settings }),
-  isLiveApiMode,
-  parseEmotionReply,
-  buildVisemeTimeline,
-  speakAndAnimate,
-  openSettings,
-  closeSettings,
-};
-
-initAvatar();
+init();

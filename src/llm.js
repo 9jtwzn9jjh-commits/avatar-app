@@ -34,6 +34,8 @@ export const PROVIDERS = {
     endpoint: "https://api.x.ai/v1/chat/completions",
     modelsEndpoint: "https://api.x.ai/v1/models",
     ttsEndpoint: "https://api.x.ai/v1/tts",
+    sttEndpoint: "https://api.x.ai/v1/stt",
+    hasStt: true,
     defaultModel: "grok-4.7",
     fallbackModels: ["grok-4.7", "grok-4.3", "grok-4-fast-non-reasoning", "grok-3", "grok-3-mini"],
     format: "openai",
@@ -47,6 +49,8 @@ export const PROVIDERS = {
     endpoint: "https://api.openai.com/v1/chat/completions",
     modelsEndpoint: "https://api.openai.com/v1/models",
     ttsEndpoint: "https://api.openai.com/v1/audio/speech",
+    sttEndpoint: "https://api.openai.com/v1/audio/transcriptions",
+    hasStt: true,
     defaultModel: "gpt-5.6-luna",
     fallbackModels: ["gpt-5.6-luna", "gpt-5.6-terra", "gpt-4.1-mini"],
     format: "openai",
@@ -64,7 +68,8 @@ export const PROVIDERS = {
     fallbackModels: ["claude-haiku-5-5", "claude-sonnet-5-6"],
     format: "anthropic",
     hasTts: false,
-    corsNote: "Используется голос устройства. В некоторых регионах требуется VPN.",
+    hasStt: false,
+    corsNote: "Голосовой ввод через браузер и голос устройства. В некоторых регионах требуется VPN.",
     keyPlaceholder: "sk-ant-...",
   },
   openrouter: {
@@ -77,7 +82,8 @@ export const PROVIDERS = {
     fallbackModels: ["x-ai/grok-4.7", "openai/gpt-4.1-mini", "anthropic/claude-haiku-5-5"],
     format: "openai",
     hasTts: false,
-    corsNote: "Один ключ для Grok, GPT и Claude. Используется голос устройства.",
+    hasStt: false,
+    corsNote: "Один ключ для Grok, GPT и Claude. Голосовой ввод через браузер и голос устройства.",
     keyPlaceholder: "sk-or-v1-...",
   },
   custom: {
@@ -90,7 +96,8 @@ export const PROVIDERS = {
     fallbackModels: [],
     format: "openai",
     hasTts: false,
-    corsNote: "Укажите адрес вашего сервера API.",
+    hasStt: true,
+    corsNote: "Укажите адрес вашего OpenAI-совместимого сервера API.",
     keyPlaceholder: "Ключ доступа",
   },
 };
@@ -846,5 +853,104 @@ export async function testConnection({ providerId, apiKey, model, customBaseUrl,
       ok: false,
       error: err?.message || "Не удалось подключиться к провайдеру.",
     };
+  }
+}
+
+
+export function normalizeCustomSttEndpoint(baseUrl) {
+  let u = (baseUrl || "").trim().replace(/\/+$/, "");
+  if (!u) return "";
+  if (u.endsWith("/chat/completions")) return u.replace(/\/chat\/completions$/, "/audio/transcriptions");
+  if (u.endsWith("/v1")) return u + "/audio/transcriptions";
+  return u + "/v1/audio/transcriptions";
+}
+
+export function providerSupportsStt(providerId, customBaseUrl = "") {
+  if (providerId === "xai" || providerId === "openai") return true;
+  if (providerId === "custom") return Boolean((customBaseUrl || "").trim());
+  return false;
+}
+
+/**
+ * Transcribe recorded WAV audio via provider Speech-to-Text REST endpoint (CORS-verified):
+ *  - xAI (Grok): POST https://api.x.ai/v1/stt (model=grok-voice-transcribe-2.0, file LAST per xAI docs)
+ *  - OpenAI:     POST https://api.openai.com/v1/audio/transcriptions (model=whisper-1)
+ *  - Custom:     POST <baseUrl>/audio/transcriptions (OpenAI-compatible)
+ */
+export async function transcribeAudio({
+  providerId,
+  apiKey,
+  customBaseUrl = "",
+  audioBlob,
+  language = "ru",
+  signal,
+  timeoutMs = 20000,
+}) {
+  const cfg = PROVIDERS[providerId] || PROVIDERS.xai;
+  const key = cleanApiKey(apiKey);
+  if (!key) {
+    throw new Error("Не указан API-ключ для распознавания речи.");
+  }
+  if (!audioBlob || audioBlob.size < 100) {
+    return { text: "" };
+  }
+
+  let endpoint = "";
+  const form = new FormData();
+
+  if (providerId === "xai") {
+    endpoint = cfg.sttEndpoint || "https://api.x.ai/v1/stt";
+    form.append("model", "grok-voice-transcribe-2.0");
+    form.append("format", "true");
+    if (language) form.append("language", language);
+    // Per official xAI STT docs: file MUST be appended after all other multipart fields
+    form.append("file", audioBlob, "utterance.wav");
+  } else if (providerId === "openai" || providerId === "custom") {
+    endpoint = providerId === "openai"
+      ? (cfg.sttEndpoint || "https://api.openai.com/v1/audio/transcriptions")
+      : normalizeCustomSttEndpoint(customBaseUrl);
+    if (!endpoint) {
+      throw new Error("Не указан адрес API для распознавания речи.");
+    }
+    form.append("model", "whisper-1");
+    if (language) form.append("language", language);
+    form.append("response_format", "json");
+    form.append("file", audioBlob, "utterance.wav");
+  } else {
+    throw new Error(`Провайдер ${cfg.label} не поддерживает прямой STT.`);
+  }
+
+  const tc = createTimeoutController(signal, timeoutMs);
+  try {
+    let resp;
+    try {
+      resp = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+        },
+        body: form,
+        signal: tc.signal,
+      });
+    } catch (err) {
+      if (tc.isTimedOut()) {
+        throw new Error(`Превышено время ожидания распознавания речи (${cfg.label}).`);
+      }
+      if (err?.name === "AbortError") throw err;
+      throw new Error(formatNetworkError(providerId));
+    }
+
+    if (!resp.ok) {
+      const bodyText = await resp.text().catch(() => "");
+      const e = new Error(formatHttpError(resp.status, bodyText, providerId));
+      e.status = resp.status;
+      throw e;
+    }
+
+    const data = await resp.json().catch(() => ({}));
+    const text = (data?.text || data?.transcript || "").trim();
+    return { text, endpoint };
+  } finally {
+    tc.cleanup();
   }
 }

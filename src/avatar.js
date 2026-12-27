@@ -2,15 +2,110 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 /**
- * Reusable real-time 3D Avatar Controller (v6).
- * Loads ict_head.glb + expressions.json and drives:
- *   - 53 ICT-FaceKit morph targets with conversational speech tuning & smile preservation
+ * Reusable real-time 3D Avatar Controller (v7).
+ * Loads ict_head.glb + expressions.json (or any drop-in rig with the same interface)
+ * and drives:
+ *   - 53 ICT-FaceKit morph targets with distinct lip shapes, crisp PBM closure & vivid upper-face expression
  *   - 3-bone weighted neck/head deformation (BustRoot -> NeckBone -> HeadBone)
  *   - eyeball saccades (Eye_L, Eye_R parented to HeadBone), viewer-locked by default
  *   - seamless bust-bottom fade into the radial studio backdrop
- *   - LIVE interactive control (smooth emotion transitions, visemes, audio-level lip sync,
- *     blinks, glances, subtle idle breathing) + prebaked timeline evaluation
+ *   - dialogue state hooks: setDialogueState('idle'|'listening'|'thinking'|'speaking'),
+ *     interrupt(), playAction(id) aligned with Jess Character Card #9 acceptance criteria
  */
+
+const ACTION_RECIPES = {
+  "brow.flash": {
+    duration: 0.48,
+    shapes: { browInnerUp_L: 0.72, browInnerUp_R: 0.72, browOuterUp_L: 0.76, browOuterUp_R: 0.76, eyeWide_L: 0.32, eyeWide_R: 0.32 },
+    head: { pitch: -0.025, yaw: 0, roll: 0.015 },
+  },
+  "brow.arch": {
+    duration: 0.95,
+    shapes: { browOuterUp_R: 0.88, browInnerUp_R: 0.42, browDown_L: 0.48, eyeSquint_L: 0.28, eyeWide_R: 0.24 },
+    head: { pitch: 0.012, yaw: -0.025, roll: -0.055 },
+  },
+  "brow.knit": {
+    duration: 0.85,
+    shapes: { browDown_L: 0.72, browDown_R: 0.72, eyeSquint_L: 0.36, eyeSquint_R: 0.36 },
+    head: { pitch: 0.025, yaw: -0.01, roll: -0.02 },
+  },
+  "brow.concern": {
+    duration: 1.05,
+    shapes: { browInnerUp_L: 0.85, browInnerUp_R: 0.85, browDown_L: 0.22, browDown_R: 0.22, eyeSquint_L: 0.24, eyeSquint_R: 0.24 },
+    head: { pitch: 0.03, yaw: 0.015, roll: 0.055 },
+  },
+  "brow.puzzle": {
+    duration: 0.9,
+    shapes: { browInnerUp_L: 0.56, browDown_L: 0.45, browOuterUp_R: 0.72, eyeSquint_L: 0.32 },
+    head: { pitch: 0.015, yaw: -0.02, roll: 0.05 },
+  },
+  "eyes.open": {
+    duration: 0.65,
+    shapes: { eyeWide_L: 0.76, eyeWide_R: 0.76, browInnerUp_L: 0.46, browInnerUp_R: 0.46, browOuterUp_L: 0.44, browOuterUp_R: 0.44 },
+    head: { pitch: -0.03, yaw: 0, roll: 0 },
+  },
+  "eyes.soft": {
+    duration: 1.1,
+    shapes: { eyeSquint_L: 0.38, eyeSquint_R: 0.36, cheekSquint_L: 0.46, cheekSquint_R: 0.44, mouthSmile_L: 0.36, mouthSmile_R: 0.34 },
+    head: { pitch: -0.015, yaw: 0.01, roll: 0.045 },
+  },
+  "eyes.wry": {
+    duration: 0.95,
+    shapes: { eyeSquint_L: 0.52, eyeSquint_R: 0.16, browOuterUp_L: 0.72, browDown_R: 0.34, cheekSquint_L: 0.54, mouthSmile_L: 0.52, mouthSmile_R: 0.16 },
+    head: { pitch: -0.015, yaw: -0.022, roll: 0.068 },
+  },
+  "smile.genuine": {
+    duration: 1.15,
+    shapes: { mouthSmile_L: 0.72, mouthSmile_R: 0.68, cheekSquint_L: 0.68, cheekSquint_R: 0.66, eyeSquint_L: 0.44, eyeSquint_R: 0.42 },
+    head: { pitch: -0.02, yaw: 0, roll: 0.035 },
+  },
+  "smile.polite": {
+    duration: 0.9,
+    shapes: { mouthSmile_L: 0.44, mouthSmile_R: 0.42, cheekSquint_L: 0.32, cheekSquint_R: 0.3 },
+    head: { pitch: 0.015, yaw: 0, roll: 0.025 },
+  },
+  "smile.corner": {
+    duration: 0.85,
+    shapes: { mouthSmile_L: 0.76, mouthSmile_R: 0.18, mouthDimple_L: 0.44, cheekSquint_L: 0.58, eyeSquint_L: 0.36, browOuterUp_L: 0.52 },
+    head: { pitch: -0.01, yaw: -0.02, roll: 0.06 },
+  },
+  "mouth.ponder": {
+    duration: 0.95,
+    shapes: { mouthPress_L: 0.36, mouthPress_R: 0.36, mouthRight: 0.28, browDown_L: 0.44, browOuterUp_R: 0.52 },
+    head: { pitch: -0.015, yaw: 0.03, roll: 0.05 },
+  },
+  "mouth.doubt": {
+    duration: 0.9,
+    shapes: { mouthFrown_L: 0.44, mouthFrown_R: 0.3, mouthShrugLower: 0.34, browOuterUp_R: 0.66, browDown_L: 0.52 },
+    head: { pitch: 0.02, yaw: -0.02, roll: -0.045 },
+  },
+  "nose.sceptical": {
+    duration: 0.75,
+    shapes: { noseSneer_L: 0.46, browDown_L: 0.62, browOuterUp_R: 0.68, eyeSquint_L: 0.44 },
+    head: { pitch: 0.015, yaw: -0.02, roll: -0.05 },
+  },
+  "jaw.drop": {
+    duration: 0.75,
+    shapes: { jawOpen: 0.36, eyeWide_L: 0.78, eyeWide_R: 0.78, browInnerUp_L: 0.82, browInnerUp_R: 0.82, browOuterUp_L: 0.8, browOuterUp_R: 0.8 },
+    head: { pitch: -0.04, yaw: 0, roll: -0.02 },
+  },
+  "wink": {
+    duration: 0.36,
+    shapes: { eyeBlink_L: 1.0, cheekSquint_L: 0.62, mouthSmile_L: 0.68, mouthSmile_R: 0.26, browOuterUp_R: 0.42 },
+    head: { pitch: -0.01, yaw: -0.02, roll: 0.055 },
+  },
+  "head.tilt": {
+    duration: 0.95,
+    shapes: { browInnerUp_L: 0.38, browOuterUp_L: 0.44, eyeWide_L: 0.22, eyeWide_R: 0.22 },
+    head: { pitch: -0.015, yaw: 0.02, roll: 0.075 },
+  },
+  "gesture.emphasis": {
+    duration: 0.62,
+    shapes: { browInnerUp_L: 0.42, browInnerUp_R: 0.42, browOuterUp_L: 0.48, browOuterUp_R: 0.48, cheekSquint_L: 0.28, cheekSquint_R: 0.28 },
+    head: { pitch: 0.045, yaw: -0.018, roll: -0.032 },
+  },
+};
+
 export class AvatarController {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
@@ -28,16 +123,14 @@ export class AvatarController {
     this.renderer.setSize(this.width, this.height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.04;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x181b22);
+    this.scene.background = new THREE.Color(0x14171f);
 
     const aspect = this.width / this.height;
     this.camera = new THREE.PerspectiveCamera(25, aspect, 0.05, 10.0);
-    // Closer portrait framing: head fills frame nicely while keeping full crown & fading bust inside
-    this.camera.position.set(0.0, 0.056, 0.87);
-    this.camera.lookAt(0.0, 0.048, 0.0);
+    this._updateCameraForAspect(aspect);
 
     this.backdropRawTexture = null;
     this._setupLighting();
@@ -59,30 +152,37 @@ export class AvatarController {
     this._elapsed = 0;
     this._idleEnabled = true;
 
-    this._targetEmotionWeights = { neutral: 1.0 };
-    this._currentEmotionWeights = { neutral: 1.0 };
-    this._emotionSpeed = 7.5;
+    this._dialogueState = "idle"; // 'idle' | 'listening' | 'thinking' | 'speaking'
+    this._dialogueStateTime = 0;
+    this._userSpeechLevel = 0;
+
+    this._targetEmotionWeights = { warm: 0.55, neutral: 0.45 };
+    this._currentEmotionWeights = { warm: 0.55, neutral: 0.45 };
+    this._emotionSpeed = 8.5;
 
     this._targetVisemeWeights = {};
     this._currentVisemeWeights = {};
-    this._visemeSpeed = 22.0;
+    this._visemeSpeed = 24.0;
 
     this._targetExtraShapes = {};
     this._currentExtraShapes = {};
 
-    this._headOverride = null; // null => derive from active emotion headOffset
+    this._activeAction = null; // { id, t, duration, shapes, head }
+    this._lastActionId = null;
+
+    this._headOverride = null;
     this._currentHead = { yaw: 0, pitch: 0, roll: 0 };
 
-    this._gazeTarget = { yaw: 0, pitch: 0 }; // 0,0 = looking straight at the viewer
+    this._gazeTarget = { yaw: 0, pitch: 0 };
     this._currentGaze = { yaw: 0, pitch: 0 };
     this._activeGlance = null;
     this._glanceTimer = 0;
-    this._nextGlanceIn = 9.0 + Math.random() * 6.0;
+    this._nextGlanceIn = 6.5 + Math.random() * 5.0;
     this._activeNod = null;
     this._lastAppliedShapes = {};
 
     this._blinkTimer = 0;
-    this._nextBlinkIn = 2.8;
+    this._nextBlinkIn = 2.6;
     this._blinkPhase = -1; // >=0 while blinking
 
     // Optional live audio analyser for automatic mouth movement
@@ -93,23 +193,38 @@ export class AvatarController {
     this._audioMouthLevel = 0;
   }
 
+  _updateCameraForAspect(aspect) {
+    // Portrait phone viewports need slightly wider framing so head & shoulders sit cleanly above call controls
+    if (aspect < 0.72) {
+      this.camera.fov = 29;
+      this.camera.position.set(0.0, 0.042, 0.96);
+      this.camera.lookAt(0.0, 0.022, 0.0);
+    } else {
+      this.camera.fov = 25;
+      this.camera.position.set(0.0, 0.056, 0.87);
+      this.camera.lookAt(0.0, 0.045, 0.0);
+    }
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
   _setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x3b322e, 0.68);
+    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x3b322e, 0.72);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff2e4, 1.56);
+    const key = new THREE.DirectionalLight(0xfff2e4, 1.62);
     key.position.set(-0.65, 0.85, 1.15);
     this.scene.add(key);
 
-    const fill = new THREE.DirectionalLight(0xc2d4f0, 0.68);
+    const fill = new THREE.DirectionalLight(0xc2d4f0, 0.72);
     fill.position.set(0.95, 0.25, 0.9);
     this.scene.add(fill);
 
-    const rim = new THREE.DirectionalLight(0xb8d0ff, 0.92);
+    const rim = new THREE.DirectionalLight(0xb8d0ff, 0.96);
     rim.position.set(0.45, 0.85, -1.0);
     this.scene.add(rim);
 
-    const eyeGlint = new THREE.PointLight(0xffffff, 0.38, 3.0);
+    const eyeGlint = new THREE.PointLight(0xffffff, 0.42, 3.0);
     eyeGlint.position.set(-0.18, 0.24, 0.65);
     this.scene.add(eyeGlint);
   }
@@ -119,10 +234,10 @@ export class AvatarController {
     bgCanvas.width = 512;
     bgCanvas.height = 512;
     const ctx = bgCanvas.getContext("2d");
-    const grad = ctx.createRadialGradient(256, 210, 30, 256, 256, 360);
-    grad.addColorStop(0.0, "#2c313d");
-    grad.addColorStop(0.55, "#1c2029");
-    grad.addColorStop(1.0, "#101318");
+    const grad = ctx.createRadialGradient(256, 195, 30, 256, 256, 370);
+    grad.addColorStop(0.0, "#2a303e");
+    grad.addColorStop(0.55, "#191d26");
+    grad.addColorStop(1.0, "#0d1016");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 512);
 
@@ -145,10 +260,7 @@ export class AvatarController {
       shader.uniforms.uResolution = { value: res };
 
       shader.vertexShader = shader.vertexShader
-        .replace(
-          "#include <common>",
-          "#include <common>\nvarying float vBustWorldY;"
-        )
+        .replace("#include <common>", "#include <common>\nvarying float vBustWorldY;")
         .replace(
           "#include <project_vertex>",
           "#include <project_vertex>\nvBustWorldY = (modelMatrix * vec4(transformed, 1.0)).y;"
@@ -163,85 +275,77 @@ export class AvatarController {
           "#include <dithering_fragment>",
           `#include <dithering_fragment>
           {
-            float bustFade = smoothstep(-0.135, -0.070, vBustWorldY);
-            if (bustFade < 0.999) {
-              vec2 screenUv = gl_FragCoord.xy / uResolution;
-              vec3 bgCol = texture2D(uBackdropRaw, screenUv).rgb;
-              gl_FragColor.rgb = mix(bgCol, gl_FragColor.rgb, bustFade);
+            float fade = smoothstep(-0.195, -0.055, vBustWorldY);
+            if (fade < 0.999) {
+              vec2 screenUV = gl_FragCoord.xy / uResolution;
+              vec3 bgCol = texture2D(uBackdropRaw, screenUV).rgb;
+              gl_FragColor.rgb = mix(bgCol, gl_FragColor.rgb, fade);
             }
           }`
         );
     };
-    material.needsUpdate = true;
+    material.customProgramCacheKey = () => "bust-fade-v1";
   }
 
   resize(width, height) {
-    this.width = Math.max(1, width);
-    this.height = Math.max(1, height);
-    this.renderer.setSize(this.width, this.height, false);
-    const aspect = this.width / this.height;
-    this.camera.aspect = aspect;
-    // Keep head nicely framed on both narrow portrait and wide landscape canvases
-    const zDist = aspect < 0.85 ? 0.87 / Math.max(0.70, aspect * 1.06) : 0.87;
-    this.camera.position.set(0.0, 0.056, Math.min(1.12, Math.max(0.84, zDist)));
-    this.camera.lookAt(0.0, 0.048, 0.0);
-    this.camera.updateProjectionMatrix();
+    if (!width || !height) return;
+    this.width = width;
+    this.height = height;
+    this.renderer.setSize(width, height, false);
+    this._updateCameraForAspect(width / height);
     if (this._bustFadeRes) {
-      this._bustFadeRes.set(this.width * this.pixelRatio, this.height * this.pixelRatio);
+      this._bustFadeRes.set(width * this.pixelRatio, height * this.pixelRatio);
     }
-    this.render();
+    this.renderer.render(this.scene, this.camera);
   }
 
   async load(glbUrl, expressionsUrl, onProgress) {
-    const [gltf, exprResp] = await Promise.all([
-      new Promise((resolve, reject) => {
-        new GLTFLoader().load(
+    const loader = new GLTFLoader();
+    const [gltf, exprData] = await Promise.all([
+      new Promise((resolve, reject) =>
+        loader.load(
           glbUrl,
           resolve,
           (xhr) => {
-            if (onProgress && xhr.lengthComputable && xhr.total > 0) {
+            if (onProgress && xhr.total) {
               onProgress(Math.min(1, xhr.loaded / xhr.total));
             }
           },
           reject
-        );
-      }),
+        )
+      ),
       fetch(expressionsUrl).then((r) => r.json()),
     ]);
 
-    this.expressions = exprResp;
-    this.root = gltf.scene;
-    this.scene.add(this.root);
+    this.expressions = exprData;
+    const root = gltf.scene;
+    this.scene.add(root);
 
-    this.headRig = this.root.getObjectByName("HeadRig") || this.root;
-    this.neckBone = this.root.getObjectByName("NeckBone") || null;
-    this.headBone = this.root.getObjectByName("HeadBone") || null;
-    this.eyeL = this.root.getObjectByName("Eye_L");
-    this.eyeR = this.root.getObjectByName("Eye_R");
+    this.headRig = root.getObjectByName("HeadRig") || root;
+    this.neckBone = root.getObjectByName("NeckBone") || null;
+    this.headBone = root.getObjectByName("HeadBone") || null;
+    this.eyeL = root.getObjectByName("Eye_L") || null;
+    this.eyeR = root.getObjectByName("Eye_R") || null;
 
     this.headMeshes = [];
-    this.root.traverse((obj) => {
+    root.traverse((obj) => {
       if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
-        obj.frustumCulled = false;
         this.headMeshes.push(obj);
       }
-      if (obj.isMesh && obj.material) {
-        if (obj.material.name === "Mat_Skin") {
-          obj.material.roughness = 0.54;
-          obj.material.metalness = 0.0;
-          this._applyBustFadeShader(obj.material);
-        } else if (obj.material.name === "Mat_Eye") {
-          obj.material.roughness = 0.06;
-          obj.material.metalness = 0.02;
-        } else if (obj.material.name === "Mat_Teeth") {
-          obj.material.roughness = 0.32;
-          obj.material.metalness = 0.0;
-        } else if (obj.material.name === "Mat_MouthInterior" || obj.material.name === "Mat_GumsTongue") {
-          obj.material.roughness = 0.92;
-          obj.material.metalness = 0.0;
-        }
+      if (obj.isMesh && obj.name === "HeadMesh") {
+        obj.material.roughness = 0.62;
+        obj.material.metalness = 0.0;
+        this._applyBustFadeShader(obj.material);
+      }
+      if (obj.isMesh && (obj.name === "Eye_L" || obj.name === "Eye_R")) {
+        obj.material.roughness = 0.08;
+        obj.material.metalness = 0.02;
       }
     });
+
+    this.applyFrame({ shapes: {}, head: { yaw: 0, pitch: 0, roll: 0 }, eyes: { yaw: 0, pitch: 0 } });
+    this.renderer.render(this.scene, this.camera);
+    return this;
   }
 
   async loadTimeline(timelineUrl) {
@@ -250,20 +354,11 @@ export class AvatarController {
   }
 
   getAvailableEmotions() {
-    if (!this.expressions) return [];
-    return Object.entries(this.expressions.emotions).map(([id, obj]) => ({
-      id,
-      label: obj.label || id,
-    }));
+    return this.expressions ? Object.keys(this.expressions.emotions) : [];
   }
 
   getAvailableVisemes() {
-    if (!this.expressions) return [];
-    return Object.entries(this.expressions.visemes).map(([id, obj]) => ({
-      id,
-      label: obj.label || id,
-      phonemes: obj.phonemes || [],
-    }));
+    return this.expressions ? Object.keys(this.expressions.visemes) : [];
   }
 
   composeShapes({ visemeWeights = {}, emotionWeights = {}, extraShapes = {} }) {
@@ -285,14 +380,15 @@ export class AvatarController {
 
     const out = {};
 
+    // Upper-face / cheek / brow expressions stay vivid (1.15x boost) while mouth yields cleanly to visemes
     for (const [eName, ew] of Object.entries(emotionWeights)) {
       if (ew <= 1e-4) continue;
       const emo = expr.emotions[eName];
       if (!emo) continue;
       for (const [shape, val] of Object.entries(emo.shapes)) {
-        let scale = 1.0;
+        let scale = 1.15;
         if (smileSet.has(shape)) {
-          scale = 1.0 - smileDamp;
+          scale = 1.0 - smileDamp * 0.85;
         } else if (mouthSet.has(shape)) {
           scale = 1.0 - mouthDamp;
         }
@@ -300,29 +396,44 @@ export class AvatarController {
       }
     }
 
+    // Distinct, articulate viseme shapes (amplified slightly for clear mobile readability)
     for (const [vName, vw] of Object.entries(visemeWeights)) {
       if (vw <= 1e-4) continue;
       const vis = expr.visemes[vName];
       if (!vis) continue;
       for (const [shape, val] of Object.entries(vis.shapes)) {
-        out[shape] = (out[shape] || 0) + val * vw;
+        const gain = vName === "PBM" ? 1.25 : 1.14;
+        out[shape] = (out[shape] || 0) + val * vw * gain;
       }
     }
 
     for (const [shape, val] of Object.entries(extraShapes)) {
+      // During speech, avoid overriding mouth visemes with action mouth shapes
+      if (Object.keys(visemeWeights).length > 0 && mouthSet.has(shape) && shape !== "mouthSmile_L" && shape !== "mouthSmile_R") {
+        continue;
+      }
       out[shape] = (out[shape] || 0) + val;
     }
 
-    if (pbmWeight > 0 && out.jawOpen) {
-      const t = Math.min(1.0, pbmWeight / 0.80);
+    // Crisp bilabial lip closure on м/п/б: jaw closes completely, lips press together
+    if (pbmWeight > 0.05) {
+      const t = Math.min(1.0, pbmWeight / 0.65);
       const closure = t * t * (3.0 - 2.0 * t);
-      out.jawOpen *= 1.0 - closure;
+      if (out.jawOpen) out.jawOpen *= 1.0 - closure;
+      if (out.mouthLowerDown_L) out.mouthLowerDown_L *= 1.0 - closure;
+      if (out.mouthLowerDown_R) out.mouthLowerDown_R *= 1.0 - closure;
+      if (out.mouthUpperUp_L) out.mouthUpperUp_L *= 1.0 - closure;
+      if (out.mouthUpperUp_R) out.mouthUpperUp_R *= 1.0 - closure;
+      out.mouthPress_L = Math.max(out.mouthPress_L || 0, 0.78 * closure);
+      out.mouthPress_R = Math.max(out.mouthPress_R || 0, 0.78 * closure);
+      out.mouthRollLower = Math.max(out.mouthRollLower || 0, 0.24 * closure);
+      out.mouthRollUpper = Math.max(out.mouthRollUpper || 0, 0.18 * closure);
     }
 
     const roundSum = (out.mouthPucker || 0) + (out.mouthFunnel || 0);
     if (roundSum > 0.35) {
       const rNorm = Math.min(1.0, (roundSum - 0.35) / 0.65);
-      const lowDamp = 1.0 - 0.80 * rNorm;
+      const lowDamp = 1.0 - 0.78 * rNorm;
       if (out.mouthLowerDown_L) out.mouthLowerDown_L *= lowDamp;
       if (out.mouthLowerDown_R) out.mouthLowerDown_R *= lowDamp;
       if (out.mouthShrugLower) out.mouthShrugLower *= lowDamp;
@@ -373,7 +484,114 @@ export class AvatarController {
   }
 
   // ------------------------------------------------------------------
-  // LIVE INTERACTIVE CONTROL API (for real-time dialogue & apps)
+  // DIALOGUE & CHARACTER BEHAVIOR HOOKS (Jess Card #9)
+  // ------------------------------------------------------------------
+
+  /**
+   * Set dialogue phase: 'idle' | 'listening' | 'thinking' | 'speaking'.
+   */
+  setDialogueState(state) {
+    if (!["idle", "listening", "thinking", "speaking"].includes(state)) return;
+    if (this._dialogueState === state) return;
+    this._dialogueState = state;
+    this._dialogueStateTime = 0;
+
+    if (state === "idle") {
+      this.setViseme("rest", 0);
+      this.setEmotion("warm", 0.55, { transitionSpeed: 4.5 });
+      this.setGazeTarget({ yaw: 0, pitch: 0 });
+    } else if (state === "listening") {
+      this.setViseme("rest", 0);
+      this.setEmotion("warm", 0.72, { transitionSpeed: 6.5 });
+      this.setGazeTarget({ yaw: 0, pitch: 0 });
+    } else if (state === "thinking") {
+      this.setViseme("rest", 0);
+      // Card #9 6-11s: slight one-brow arch, gaze briefly shifts aside then returns
+      this.setEmotion("thinking", 0.9, { transitionSpeed: 7.0 });
+      this.playAction("brow.arch");
+      this.glance({ yaw: 0.15, pitch: -0.04, duration: 0.85 });
+    } else if (state === "speaking") {
+      this.setGazeTarget({ yaw: 0, pitch: 0 });
+    }
+  }
+
+  /**
+   * Feed live user mic RMS level (0..1) while listening so Jess responds with subtle attentive cues.
+   */
+  setUserSpeechLevel(level) {
+    this._userSpeechLevel = Math.max(0, Math.min(1, Number(level) || 0));
+  }
+
+  /**
+   * Immediately interrupt active speech/action/visemes without resuming them.
+   * Per Card #9 (19-23s): stop visemes & active gesture smoothly while letting any in-progress blink finish.
+   */
+  interrupt() {
+    this._targetVisemeWeights = {};
+    this._visemeSpeed = 28.0;
+    this._activeAction = null;
+    this._activeNod = null;
+    this._activeGlance = null;
+    this._targetExtraShapes = {};
+    this._gazeTarget = { yaw: 0, pitch: 0 };
+    // Notice: this._blinkPhase is intentionally untouched so an in-progress blink completes cleanly!
+    this.setDialogueState("listening");
+  }
+
+  /**
+   * Trigger a named Jess Behavior 1.0.0 action ID (e.g., 'brow.arch', 'eyes.wry', 'gaze.recall', 'nod').
+   */
+  playAction(id, options = {}) {
+    if (!id) return false;
+    const key = String(id).trim().toLowerCase();
+    this._lastActionId = key;
+
+    if (key === "blink") {
+      this.triggerBlink();
+      return true;
+    }
+    if (key === "nod") {
+      this.nod({ strength: options.strength || 0.068, duration: options.duration || 0.46 });
+      return true;
+    }
+    if (key === "gaze.aside") {
+      this.glance({ yaw: options.side === "left" ? -0.18 : 0.18, pitch: 0, duration: options.duration || 0.75 });
+      return true;
+    }
+    if (key === "gaze.recall") {
+      this.glance({ yaw: 0.16, pitch: -0.07, duration: options.duration || 0.8 });
+      return true;
+    }
+    if (key === "gaze.lower") {
+      this.glance({ yaw: 0.04, pitch: 0.12, duration: options.duration || 0.75 });
+      return true;
+    }
+    if (key === "gaze.up") {
+      this.glance({ yaw: -0.05, pitch: -0.12, duration: options.duration || 0.7 });
+      return true;
+    }
+    if (key === "gaze.return") {
+      this._activeGlance = null;
+      this.setGazeTarget({ yaw: 0, pitch: 0 });
+      return true;
+    }
+
+    const recipe = ACTION_RECIPES[key];
+    if (!recipe) return false;
+
+    this._activeAction = {
+      id: key,
+      t: 0,
+      duration: options.duration || recipe.duration,
+      shapes: recipe.shapes || {},
+      head: recipe.head || { yaw: 0, pitch: 0, roll: 0 },
+      intensity: options.intensity ?? 1.0,
+    };
+    return true;
+  }
+
+  // ------------------------------------------------------------------
+  // LIVE INTERACTIVE CONTROL API
   // ------------------------------------------------------------------
 
   setIdleEnabled(enabled) {
@@ -382,41 +600,38 @@ export class AvatarController {
 
   setEmotion(emotionName, intensity = 1.0, { transitionSpeed } = {}) {
     if (transitionSpeed !== undefined) this._emotionSpeed = transitionSpeed;
-    const w = Math.max(0, Math.min(1, intensity));
-    if (!this.expressions || !this.expressions.emotions[emotionName]) {
+    const clamped = Math.max(0, Math.min(1, intensity));
+    if (emotionName === "neutral" || clamped <= 0) {
       this._targetEmotionWeights = { neutral: 1.0 };
-      return;
-    }
-    if (emotionName === "neutral" || w >= 0.999) {
-      this._targetEmotionWeights = { [emotionName]: w };
+    } else if (clamped < 1.0) {
+      this._targetEmotionWeights = { [emotionName]: clamped, neutral: 1.0 - clamped };
     } else {
-      this._targetEmotionWeights = { [emotionName]: w, neutral: 1.0 - w };
+      this._targetEmotionWeights = { [emotionName]: 1.0 };
     }
   }
 
   setEmotionWeights(weightsMap, { transitionSpeed } = {}) {
     if (transitionSpeed !== undefined) this._emotionSpeed = transitionSpeed;
-    this._targetEmotionWeights = { ...(weightsMap || { neutral: 1.0 }) };
+    this._targetEmotionWeights = { ...weightsMap };
   }
 
   setViseme(visemeName, weight = 1.0) {
-    if (!visemeName || visemeName === "rest" || weight <= 1e-4) {
+    if (!visemeName || visemeName === "rest" || weight <= 0) {
       this._targetVisemeWeights = {};
     } else {
-      this._targetVisemeWeights = { [visemeName]: Math.max(0, Math.min(1, weight)) };
+      this._targetVisemeWeights = { [visemeName]: Math.max(0, Math.min(1.2, weight)) };
     }
   }
 
   setVisemeWeights(weightsMap) {
-    this._targetVisemeWeights = { ...(weightsMap || {}) };
+    this._targetVisemeWeights = { ...weightsMap };
   }
 
   setExtraShapes(shapesMap) {
-    this._targetExtraShapes = { ...(shapesMap || {}) };
+    this._targetExtraShapes = { ...shapesMap };
   }
 
   setHeadTarget(rot) {
-    // Pass null to return to automatic emotion-driven head offset
     this._headOverride = rot ? { yaw: rot.yaw || 0, pitch: rot.pitch || 0, roll: rot.roll || 0 } : null;
   }
 
@@ -425,29 +640,30 @@ export class AvatarController {
   }
 
   glance({ yaw = 0.16, pitch = -0.04, duration = 0.42 } = {}) {
-    this._activeGlance = { yaw, pitch, duration: Math.max(0.15, duration), t: 0 };
+    this._activeGlance = { yaw, pitch, t: 0, duration };
   }
 
   triggerBlink() {
     this._blinkPhase = 0;
   }
 
-  nod({ strength = 0.065, duration = 0.48 } = {}) {
-    this._activeNod = { strength, duration: Math.max(0.2, duration), t: 0 };
+  nod({ strength = 0.068, duration = 0.46 } = {}) {
+    this._activeNod = { strength, t: 0, duration };
   }
 
   getDebugState() {
     return {
-      running: this._liveRunning,
-      emotions: { ...this._currentEmotionWeights },
+      dialogueState: this._dialogueState,
       targetEmotions: { ...this._targetEmotionWeights },
-      visemes: { ...this._currentVisemeWeights },
+      currentEmotions: { ...this._currentEmotionWeights },
       targetVisemes: { ...this._targetVisemeWeights },
-      jawOpen: this._lastAppliedShapes.jawOpen || 0,
-      mouthPress_L: this._lastAppliedShapes.mouthPress_L || 0,
-      mouthPress_R: this._lastAppliedShapes.mouthPress_R || 0,
+      currentVisemes: { ...this._currentVisemeWeights },
+      activeAction: this._activeAction ? this._activeAction.id : null,
+      lastActionId: this._lastActionId,
+      appliedShapes: { ...this._lastAppliedShapes },
       head: { ...this._currentHead },
       gaze: { ...this._currentGaze },
+      blinking: this._blinkPhase >= 0,
     };
   }
 
@@ -456,9 +672,10 @@ export class AvatarController {
   }
 
   attachAudioElement(audioEl) {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!this._audioCtx) this._audioCtx = new AudioCtx();
+    if (!this._audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this._audioCtx = new AC();
+    }
     if (this._audioCtx.state === "suspended") this._audioCtx.resume();
     this._analyser = this._audioCtx.createAnalyser();
     this._analyser.fftSize = 256;
@@ -472,14 +689,14 @@ export class AvatarController {
     if (this._liveRunning) return;
     this._liveRunning = true;
     this._lastTimeMs = performance.now();
-    const step = (nowMs) => {
+    const tick = (nowMs) => {
       if (!this._liveRunning) return;
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - this._lastTimeMs) / 1000));
       this._lastTimeMs = nowMs;
       this.stepLive(dt);
-      this._liveRafId = requestAnimationFrame(step);
+      this._liveRafId = requestAnimationFrame(tick);
     };
-    this._liveRafId = requestAnimationFrame(step);
+    this._liveRafId = requestAnimationFrame(tick);
   }
 
   stopLiveLoop() {
@@ -493,6 +710,7 @@ export class AvatarController {
   stepLive(dt) {
     if (!this.expressions) return;
     this._elapsed += dt;
+    this._dialogueStateTime += dt;
 
     const dampMap = (cur, tgt, speed) => {
       const alpha = 1 - Math.exp(-speed * dt);
@@ -521,14 +739,14 @@ export class AvatarController {
       audioLevel = Math.max(audioLevel, Math.min(1, Math.max(0, (rms - 0.015) * 4.5)));
     }
 
-    // Blink envelope (smooth 160ms blink)
+    // Irregular natural blink envelope (160ms full closure)
     let blinkVal = 0;
     if (this._idleEnabled) {
       this._blinkTimer += dt;
       if (this._blinkPhase < 0 && this._blinkTimer >= this._nextBlinkIn) {
         this._blinkPhase = 0;
         this._blinkTimer = 0;
-        this._nextBlinkIn = 2.6 + Math.random() * 2.4;
+        this._nextBlinkIn = 2.4 + Math.random() * 2.8;
       }
     }
     if (this._blinkPhase >= 0) {
@@ -545,10 +763,41 @@ export class AvatarController {
       extra.eyeBlink_L = Math.max(extra.eyeBlink_L || 0, blinkVal);
       extra.eyeBlink_R = Math.max(extra.eyeBlink_R || 0, blinkVal);
     }
+
+    // Active one-shot Jess action envelope (smooth attack, hold, release)
+    let actionHead = { yaw: 0, pitch: 0, roll: 0 };
+    if (this._activeAction) {
+      this._activeAction.t += dt;
+      const u = this._activeAction.t / Math.max(0.08, this._activeAction.duration);
+      if (u >= 1.0) {
+        this._activeAction = null;
+      } else {
+        const env = u < 0.22
+          ? u / 0.22
+          : u < 0.65
+            ? 1.0
+            : (1.0 - u) / 0.35;
+        const w = Math.max(0, Math.min(1, env)) * this._activeAction.intensity;
+        for (const [shape, val] of Object.entries(this._activeAction.shapes)) {
+          extra[shape] = Math.max(extra[shape] || 0, val * w);
+        }
+        actionHead.yaw += (this._activeAction.head.yaw || 0) * w;
+        actionHead.pitch += (this._activeAction.head.pitch || 0) * w;
+        actionHead.roll += (this._activeAction.head.roll || 0) * w;
+      }
+    }
+
+    // Subtle attentive eyebrow lift while user is speaking in listening mode
+    if (this._dialogueState === "listening" && this._userSpeechLevel > 0.08) {
+      const att = Math.min(0.28, this._userSpeechLevel * 0.35);
+      extra.browInnerUp_L = (extra.browInnerUp_L || 0) + att;
+      extra.browInnerUp_R = (extra.browInnerUp_R || 0) + att * 0.85;
+    }
+
     if (audioLevel > 0.02 && Object.keys(this._currentVisemeWeights).length === 0) {
-      extra.jawOpen = (extra.jawOpen || 0) + audioLevel * 0.36;
-      extra.mouthLowerDown_L = (extra.mouthLowerDown_L || 0) + audioLevel * 0.10;
-      extra.mouthLowerDown_R = (extra.mouthLowerDown_R || 0) + audioLevel * 0.10;
+      extra.jawOpen = (extra.jawOpen || 0) + audioLevel * 0.38;
+      extra.mouthLowerDown_L = (extra.mouthLowerDown_L || 0) + audioLevel * 0.12;
+      extra.mouthLowerDown_R = (extra.mouthLowerDown_R || 0) + audioLevel * 0.12;
     }
 
     const shapes = this.composeShapes({
@@ -557,10 +806,12 @@ export class AvatarController {
       extraShapes: extra,
     });
 
-    // Head target: either explicit override or weighted sum of active emotion headOffsets
-    let targetHead = { yaw: 0, pitch: 0, roll: 0 };
+    // Head target: explicit override or weighted emotion headOffsets + active action head
+    let targetHead = { yaw: actionHead.yaw, pitch: actionHead.pitch, roll: actionHead.roll };
     if (this._headOverride) {
-      targetHead = { ...this._headOverride };
+      targetHead.yaw += this._headOverride.yaw;
+      targetHead.pitch += this._headOverride.pitch;
+      targetHead.roll += this._headOverride.roll;
     } else {
       for (const [eName, w] of Object.entries(this._currentEmotionWeights)) {
         const off = this.expressions.emotions[eName]?.headOffset;
@@ -571,20 +822,21 @@ export class AvatarController {
       }
     }
 
-    // Gentle front-facing idle breathing motion (never darts around)
+    // Dialogue-aware living head & gaze motion
     if (this._idleEnabled) {
       const t = this._elapsed;
-      targetHead.pitch += Math.sin(t * 1.15) * 0.012;
-      targetHead.yaw += Math.sin(t * 0.62) * 0.012;
-      targetHead.roll += Math.sin(t * 0.83 + 1.2) * 0.010;
+      const breathAmp = this._dialogueState === "speaking" ? 1.45 : 1.0;
+      targetHead.pitch += Math.sin(t * 1.18) * 0.014 * breathAmp;
+      targetHead.yaw += Math.sin(t * 0.65) * 0.015 * breathAmp;
+      targetHead.roll += Math.sin(t * 0.85 + 1.2) * 0.013 * breathAmp;
 
-      // Occasional brief glance aside and back (~every 10-16s, 0.38s duration)
+      // Occasional subtle gaze shift while listening or idle
       this._glanceTimer += dt;
-      if (!this._activeGlance && this._glanceTimer >= this._nextGlanceIn) {
+      if (!this._activeGlance && this._glanceTimer >= this._nextGlanceIn && this._dialogueState !== "thinking") {
         this._glanceTimer = 0;
-        this._nextGlanceIn = 10.0 + Math.random() * 6.5;
+        this._nextGlanceIn = this._dialogueState === "listening" ? 5.5 + Math.random() * 4.5 : 8.5 + Math.random() * 6.0;
         const dir = Math.random() < 0.5 ? -1 : 1;
-        this.glance({ yaw: dir * (0.12 + Math.random() * 0.04), pitch: -0.02, duration: 0.38 });
+        this.glance({ yaw: dir * (0.10 + Math.random() * 0.05), pitch: -0.02, duration: 0.42 });
       }
     }
 
@@ -598,12 +850,11 @@ export class AvatarController {
       }
     }
 
-    const hAlpha = 1 - Math.exp(-6.0 * dt);
-    this._currentHead.yaw += (targetHead.yaw - this._currentHead.yaw) * hAlpha;
-    this._currentHead.pitch += (targetHead.pitch - this._currentHead.pitch) * hAlpha;
-    this._currentHead.roll += (targetHead.roll - this._currentHead.roll) * hAlpha;
+    const headAlpha = 1 - Math.exp(-5.5 * dt);
+    this._currentHead.yaw += (targetHead.yaw - this._currentHead.yaw) * headAlpha;
+    this._currentHead.pitch += (targetHead.pitch - this._currentHead.pitch) * headAlpha;
+    this._currentHead.roll += (targetHead.roll - this._currentHead.roll) * headAlpha;
 
-    // Gaze: viewer-locked by default, with optional brief glance
     let targetGaze = { ...this._gazeTarget };
     if (this._activeGlance) {
       this._activeGlance.t += dt;
@@ -616,80 +867,72 @@ export class AvatarController {
         targetGaze.pitch += this._activeGlance.pitch * env;
       }
     }
-    const gAlpha = 1 - Math.exp(-18.0 * dt);
-    this._currentGaze.yaw += (targetGaze.yaw - this._currentGaze.yaw) * gAlpha;
-    this._currentGaze.pitch += (targetGaze.pitch - this._currentGaze.pitch) * gAlpha;
 
-    // Subtle counter-rotation so eyes stay locked on the viewer during small head turns
-    const eyesOut = {
-      yaw: this._currentGaze.yaw - this._currentHead.yaw * 0.35,
-      pitch: this._currentGaze.pitch - this._currentHead.pitch * 0.35,
-    };
+    const gazeAlpha = 1 - Math.exp(-12.0 * dt);
+    this._currentGaze.yaw += (targetGaze.yaw - this._currentGaze.yaw) * gazeAlpha;
+    this._currentGaze.pitch += (targetGaze.pitch - this._currentGaze.pitch) * gazeAlpha;
 
-    this.applyFrame({ shapes, head: this._currentHead, eyes: eyesOut });
-    this.render();
-  }
-
-  // ------------------------------------------------------------------
-  // DETERMINISTIC POSE & TIMELINE EVALUATION
-  // ------------------------------------------------------------------
-
-  setPose({ viseme = "rest", emotion = "neutral", blink = 0, head = null, eyes = { yaw: 0, pitch: 0 } }) {
-    const emoObj = this.expressions.emotions[emotion] || this.expressions.emotions.neutral;
-    const shapes = this.composeShapes({
-      visemeWeights: viseme === "rest" ? {} : { [viseme]: 1.0 },
-      emotionWeights: { [emotion]: 1.0 },
-      extraShapes: blink > 0 ? { eyeBlink_L: blink, eyeBlink_R: blink } : {},
+    this.applyFrame({
+      shapes,
+      head: this._currentHead,
+      eyes: this._currentGaze,
     });
-    const headRot = head || emoObj.headOffset || { yaw: 0, pitch: 0, roll: 0 };
-    this.applyFrame({ shapes, head: headRot, eyes });
-    this.render();
-  }
-
-  evaluateTimelineAt(t) {
-    const tl = this.timeline;
-    if (!tl || !tl.frames || tl.frames.length === 0) return null;
-    const fps = tl.fps || 30;
-    const idxFloat = Math.max(0, Math.min(tl.frames.length - 1, t * fps));
-    const i0 = Math.floor(idxFloat);
-    const i1 = Math.min(tl.frames.length - 1, i0 + 1);
-    const a = idxFloat - i0;
-
-    const f0 = tl.frames[i0];
-    const f1 = tl.frames[i1];
-
-    const lerpObj = (o0, o1) => {
-      const res = {};
-      const keys = new Set([...Object.keys(o0 || {}), ...Object.keys(o1 || {})]);
-      for (const k of keys) {
-        const v = (o0?.[k] || 0) * (1 - a) + (o1?.[k] || 0) * a;
-        if (Math.abs(v) > 1e-4) res[k] = v;
-      }
-      return res;
-    };
-
-    const shapes = lerpObj(f0.shapes, f1.shapes);
-    const head = {
-      yaw: (f0.head?.yaw || 0) * (1 - a) + (f1.head?.yaw || 0) * a,
-      pitch: (f0.head?.pitch || 0) * (1 - a) + (f1.head?.pitch || 0) * a,
-      roll: (f0.head?.roll || 0) * (1 - a) + (f1.head?.roll || 0) * a,
-    };
-    const eyes = {
-      yaw: (f0.eyes?.yaw || 0) * (1 - a) + (f1.eyes?.yaw || 0) * a,
-      pitch: (f0.eyes?.pitch || 0) * (1 - a) + (f1.eyes?.pitch || 0) * a,
-    };
-
-    this.applyFrame({ shapes, head, eyes });
-    this.render();
-    return {
-      emotion: f0.emotion || "neutral",
-      emotionLabel: f0.emotionLabel || "",
-      viseme: f0.viseme || "rest",
-      subtitle: f0.subtitle || "",
-    };
-  }
-
-  render() {
     this.renderer.render(this.scene, this.camera);
+  }
+
+  evaluateAt(t) {
+    if (!this.timeline || !this.expressions) return null;
+    const tl = this.timeline;
+
+    const visemeWeights = {};
+    for (const ev of tl.visemes) {
+      if (t >= ev.start && t <= ev.end) {
+        const d = ev.end - ev.start;
+        const ramp = Math.min(0.035, d * 0.35);
+        let w = 1.0;
+        if (t - ev.start < ramp) w = (t - ev.start) / ramp;
+        else if (ev.end - t < ramp) w = (ev.end - t) / ramp;
+        visemeWeights[ev.viseme] = Math.max(visemeWeights[ev.viseme] || 0, w * (ev.weight ?? 1.0));
+      }
+    }
+
+    const emotionWeights = {};
+    for (const ev of tl.emotions) {
+      const fade = ev.fade ?? 0.28;
+      if (t >= ev.start - fade && t <= ev.end + fade) {
+        let w = 1.0;
+        if (t < ev.start) w = (t - (ev.start - fade)) / fade;
+        else if (t > ev.end) w = ((ev.end + fade) - t) / fade;
+        w = w * w * (3 - 2 * w);
+        emotionWeights[ev.emotion] = Math.max(emotionWeights[ev.emotion] || 0, w * (ev.weight ?? 1.0));
+      }
+    }
+
+    const extraShapes = {};
+    for (const b of tl.blinks || []) {
+      const half = (b.duration ?? 0.16) * 0.5;
+      if (Math.abs(t - b.time) <= half) {
+        const u = 1.0 - Math.abs(t - b.time) / half;
+        const w = Math.sin(u * Math.PI * 0.5);
+        extraShapes.eyeBlink_L = Math.max(extraShapes.eyeBlink_L || 0, w);
+        extraShapes.eyeBlink_R = Math.max(extraShapes.eyeBlink_R || 0, w);
+      }
+    }
+
+    const shapes = this.composeShapes({ visemeWeights, emotionWeights, extraShapes });
+
+    let head = { yaw: 0, pitch: 0, roll: 0 };
+    for (const [eName, w] of Object.entries(emotionWeights)) {
+      const off = this.expressions.emotions[eName]?.headOffset;
+      if (!off) continue;
+      head.yaw += (off.yaw || 0) * w;
+      head.pitch += (off.pitch || 0) * w;
+      head.roll += (off.roll || 0) * w;
+    }
+
+    const eyes = { yaw: 0, pitch: 0 };
+    this.applyFrame({ shapes, head, eyes });
+    this.renderer.render(this.scene, this.camera);
+    return { shapes, head, eyes };
   }
 }

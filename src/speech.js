@@ -176,6 +176,8 @@ export class SpeechManager {
     this._decodeCtx = null;
     this._currentEnvelope = null;
     this._currentEnvelopeFps = ENVELOPE_FPS;
+    this._currentAudioWindow = null;
+    this._prefetchInFlight = new Map();
     this._ttsAbort = null;
 
     // LRU cache of fetched provider audio for instant Replay / autoplay-blocked recovery
@@ -251,6 +253,10 @@ export class SpeechManager {
    * Real-time normalized loudness level [0..1] for lip-sync, read from
    * the pre-decoded RMS envelope by audioEl.currentTime (zero Web Audio routing).
    */
+  getAudioWindow() {
+    return this._currentAudioWindow;
+  }
+
   getAudioLevel() {
     if (!this._currentEnvelope || !this._audioEl || this._audioEl.paused) {
       return null;
@@ -434,6 +440,7 @@ export class SpeechManager {
     this._unlockingAudio = false;
     this._currentEnvelope = entry.envelope || null;
     this._currentEnvelopeFps = entry.envelopeFps || ENVELOPE_FPS;
+    this._currentAudioWindow = entry.audioWindow || null;
 
     return new Promise((resolve) => {
       let settled = false;
@@ -555,6 +562,53 @@ export class SpeechManager {
    * Fetch (or reuse cached) provider neural female Russian TTS (xAI /v1/tts or OpenAI /v1/audio/speech)
    * and play directly through <audio> with pre-decoded loudness envelope for lip-sync.
    */
+  /**
+   * Prefetch & decode provider TTS for an upcoming sentence while the current sentence is playing.
+   */
+  async prefetchProviderTTS(
+    text,
+    { providerId, apiKey, xaiVoice = "ara", openaiVoice = "nova", signal } = {}
+  ) {
+    const clean = (text || "").trim();
+    if (!clean || this.muted || !apiKey) return false;
+    if (providerId !== "xai" && providerId !== "openai") return false;
+
+    const voiceId = providerId === "xai" ? (xaiVoice || "ara") : (openaiVoice || "nova");
+    const cacheKey = this._cacheKey(providerId, voiceId, clean);
+    if (this._audioCache.has(cacheKey)) return true;
+    if (this._prefetchInFlight.has(cacheKey)) {
+      return await this._prefetchInFlight.get(cacheKey);
+    }
+
+    const promise = (async () => {
+      try {
+        const resp = await this._fetchTtsAudio({
+          providerId,
+          apiKey,
+          voiceId,
+          text: clean,
+          signal,
+        });
+        if (!resp || !resp.ok) return false;
+        const arrayBuffer = await resp.arrayBuffer();
+        if (!arrayBuffer || arrayBuffer.byteLength < 64) return false;
+        const mimeType = resp.headers.get("content-type") || "audio/mpeg";
+        const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: mimeType }));
+        const envelope = await this._decodeEnvelope(arrayBuffer);
+        const audioWindow = computeEnvelopeWindow(envelope, ENVELOPE_FPS);
+        this._putCache(cacheKey, { blobUrl, envelope, envelopeFps: ENVELOPE_FPS, audioWindow });
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        this._prefetchInFlight.delete(cacheKey);
+      }
+    })();
+
+    this._prefetchInFlight.set(cacheKey, promise);
+    return await promise;
+  }
+
   async speakWithProviderTTS(
     text,
     { providerId, apiKey, xaiVoice = "ara", openaiVoice = "nova", onStart, onEnd, onError } = {}
@@ -625,7 +679,8 @@ export class SpeechManager {
       return { ok: false, reason: "cancelled" };
     }
 
-    const entry = { blobUrl, envelope, envelopeFps: ENVELOPE_FPS };
+    const audioWindow = computeEnvelopeWindow(envelope, ENVELOPE_FPS);
+    const entry = { blobUrl, envelope, envelopeFps: ENVELOPE_FPS, audioWindow };
     this._putCache(cacheKey, entry);
 
     return await this._playAudioEntry(entry, token, { onStart, onEnd, onError });
@@ -871,5 +926,500 @@ export class VoiceInputManager {
     this.listening = false;
     setAudioSessionType("playback");
     this.onStateChange?.(false);
+  }
+}
+
+
+function computeEnvelopeWindow(envelope, fps = ENVELOPE_FPS) {
+  if (!envelope || !envelope.length) return null;
+  const threshold = 0.045;
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < envelope.length; i++) {
+    if (envelope[i] >= threshold) {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  if (first < 0 || last <= first) return null;
+  return {
+    startSec: Math.max(0, (first - 1) / fps),
+    endSec: Math.min(envelope.length / fps, (last + 2) / fps),
+  };
+}
+
+/**
+ * Downsample Float32 PCM to targetSampleRate (16kHz) and encode as standard 16-bit mono WAV Blob.
+ * Universally accepted by xAI /v1/stt, OpenAI /v1/audio/transcriptions, and works on iOS Safari & Android Chrome.
+ */
+export function encodeWav16kMono(chunks, inputSampleRate, targetSampleRate = 16000) {
+  let totalInput = 0;
+  for (const c of chunks) totalInput += c.length;
+  if (totalInput === 0) return null;
+
+  const merged = new Float32Array(totalInput);
+  let off = 0;
+  for (const c of chunks) {
+    merged.set(c, off);
+    off += c.length;
+  }
+
+  let samples;
+  if (inputSampleRate === targetSampleRate) {
+    samples = merged;
+  } else {
+    const ratio = inputSampleRate / targetSampleRate;
+    const outLen = Math.max(1, Math.round(merged.length / ratio));
+    samples = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const srcIdx = i * ratio;
+      const i0 = Math.floor(srcIdx);
+      const i1 = Math.min(merged.length - 1, i0 + 1);
+      const frac = srcIdx - i0;
+      samples[i] = merged[i0] * (1 - frac) + merged[i1] * frac;
+    }
+  }
+
+  const numSamples = samples.length;
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, targetSampleRate, true);
+  view.setUint32(28, targetSampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // 16-bit
+  writeStr(36, "data");
+  view.setUint32(40, numSamples * 2, true);
+
+  let pos = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(pos, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    pos += 2;
+  }
+
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+/**
+ * Hands-free voice call microphone manager.
+ *
+ * Two modes:
+ *  - "stt" (preferred for Grok xAI, OpenAI, custom OpenAI-compatible):
+ *      getUserMedia + Web Audio PCM capture + adaptive VAD + pre-roll buffer + WAV encoding.
+ *      Robust on iOS Safari and Android Chrome. Never transcribes the avatar's own voice,
+ *      and supports sustained-speech barge-in to interrupt the avatar.
+ *  - "browser" (fallback for Anthropic, OpenRouter, or when STT fails):
+ *      Continuous SpeechRecognition / webkitSpeechRecognition paused whenever avatar speaks.
+ */
+export class HandsFreeCallMic {
+  constructor({
+    onAudioUtterance,
+    onTextUtterance,
+    onInterimText,
+    onBargeIn,
+    onSpeechStart,
+    onLevel,
+    onError,
+  } = {}) {
+    this.onAudioUtterance = onAudioUtterance;
+    this.onTextUtterance = onTextUtterance;
+    this.onInterimText = onInterimText;
+    this.onBargeIn = onBargeIn;
+    this.onSpeechStart = onSpeechStart;
+    this.onLevel = onLevel;
+    this.onError = onError;
+
+    this.mode = "stt"; // "stt" | "browser"
+    this.active = false;
+    this.muted = false;
+    this.avatarSpeaking = false;
+    this.processingTurn = false;
+
+    // Web Audio / VAD state
+    this._stream = null;
+    this._audioCtx = null;
+    this._source = null;
+    this._processor = null;
+    this._zeroGain = null;
+    this._sampleRate = 48000;
+
+    this._noiseFloor = 0.008;
+    this._preRoll = []; // ring buffer of recent Float32 chunks (~350ms)
+    this._preRollSamples = 0;
+    this._recording = false;
+    this._recordedChunks = [];
+    this._speechStartMs = 0;
+    this._lastVoiceMs = 0;
+    this._bargeInFrames = 0;
+    this._cooldownUntilMs = 0;
+
+    // Browser SpeechRecognition fallback state
+    this._recognition = null;
+    this._restartTimer = null;
+  }
+
+  get hasBrowserRecognition() {
+    return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  setMuted(muted) {
+    this.muted = !!muted;
+    if (this.muted) {
+      this._resetRecording();
+      this.onLevel?.(0);
+      if (this.mode === "browser") this._stopBrowserRecognition();
+    } else if (this.active && this.mode === "browser" && !this.avatarSpeaking && !this.processingTurn) {
+      this._startBrowserRecognition();
+    }
+  }
+
+  setAvatarSpeaking(speaking) {
+    const wasSpeaking = this.avatarSpeaking;
+    this.avatarSpeaking = !!speaking;
+    this._bargeInFrames = 0;
+
+    if (this.avatarSpeaking) {
+      this._resetRecording();
+      if (this.mode === "browser") this._stopBrowserRecognition();
+    } else if (wasSpeaking) {
+      // Short post-speech echo cooldown so tail reverb isn't captured as user speech
+      this._cooldownUntilMs = performance.now() + 260;
+      if (this.active && !this.muted && !this.processingTurn && this.mode === "browser") {
+        this._scheduleBrowserRestart(280);
+      }
+    }
+  }
+
+  setProcessingTurn(processing) {
+    this.processingTurn = !!processing;
+    if (this.processingTurn) {
+      this._resetRecording();
+      if (this.mode === "browser") this._stopBrowserRecognition();
+    } else if (this.active && !this.muted && !this.avatarSpeaking && this.mode === "browser") {
+      this._scheduleBrowserRestart(180);
+    }
+  }
+
+  async start(mode = "stt") {
+    this.stop();
+    this.mode = mode;
+    this.active = true;
+    this.muted = false;
+    this.avatarSpeaking = false;
+    this.processingTurn = false;
+    this._noiseFloor = 0.008;
+    this._cooldownUntilMs = 0;
+
+    if (mode === "stt") {
+      return await this._startSttCapture();
+    }
+    return this._startBrowserMode();
+  }
+
+  async switchToBrowserFallback() {
+    if (!this.active) return false;
+    this._teardownAudioGraph();
+    this.mode = "browser";
+    return this._startBrowserMode();
+  }
+
+  async _startSttCapture() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      if (this.hasBrowserRecognition) {
+        this.mode = "browser";
+        return this._startBrowserMode();
+      }
+      this.onError?.("Браузер не поддерживает доступ к микрофону. Используйте текстовый чат.");
+      this.active = false;
+      return false;
+    }
+
+    try {
+      this._stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (err) {
+      this.active = false;
+      const name = err?.name || "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        this.onError?.("Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера и попробуйте снова.");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        this.onError?.("Микрофон не найден на этом устройстве.");
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        this.onError?.("Микрофон занят другим приложением. Закройте его и попробуйте снова.");
+      } else {
+        this.onError?.("Не удалось включить микрофон. Проверьте разрешения браузера.");
+      }
+      return false;
+    }
+
+    if (!this.active) {
+      this._teardownAudioGraph();
+      return false;
+    }
+
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this._audioCtx = new AC();
+      if (this._audioCtx.state === "suspended") {
+        await this._audioCtx.resume().catch(() => {});
+      }
+      this._sampleRate = this._audioCtx.sampleRate || 48000;
+      this._source = this._audioCtx.createMediaStreamSource(this._stream);
+      this._processor = this._audioCtx.createScriptProcessor(4096, 1, 1);
+      this._zeroGain = this._audioCtx.createGain();
+      this._zeroGain.gain.value = 0;
+
+      this._processor.onaudioprocess = (ev) => {
+        this._handleAudioFrame(ev.inputBuffer.getChannelData(0));
+      };
+
+      this._source.connect(this._processor);
+      this._processor.connect(this._zeroGain);
+      this._zeroGain.connect(this._audioCtx.destination);
+      return true;
+    } catch (err) {
+      this._teardownAudioGraph();
+      this.active = false;
+      this.onError?.("Не удалось запустить обработку звука с микрофона.");
+      return false;
+    }
+  }
+
+  _handleAudioFrame(float32) {
+    if (!this.active || this.muted) {
+      this.onLevel?.(0);
+      return;
+    }
+
+    const now = performance.now();
+    // Compute frame RMS
+    let sumSq = 0;
+    for (let i = 0; i < float32.length; i++) {
+      const s = float32[i];
+      sumSq += s * s;
+    }
+    const rms = Math.sqrt(sumSq / float32.length);
+    const normLevel = Math.min(1, rms * 6.5);
+    this.onLevel?.(normLevel);
+
+    // Maintain ~380ms pre-roll ring buffer
+    const copy = new Float32Array(float32);
+    this._preRoll.push(copy);
+    this._preRollSamples += copy.length;
+    const maxPreRoll = Math.round(this._sampleRate * 0.38);
+    while (this._preRollSamples > maxPreRoll && this._preRoll.length > 1) {
+      const dropped = this._preRoll.shift();
+      this._preRollSamples -= dropped.length;
+    }
+
+    if (now < this._cooldownUntilMs) return;
+
+    // While avatar is speaking: NEVER capture normal audio, only detect sustained loud barge-in
+    if (this.avatarSpeaking) {
+      const bargeInThreshold = Math.max(0.085, this._noiseFloor * 5.0);
+      if (rms >= bargeInThreshold) {
+        this._bargeInFrames++;
+        // ~3 frames at 4096/48kHz (~255ms) of sustained loud user speech -> interrupt Jess!
+        if (this._bargeInFrames >= 3) {
+          this._bargeInFrames = 0;
+          this.avatarSpeaking = false;
+          this.processingTurn = false;
+          this.onBargeIn?.();
+          this._beginRecording(now);
+        }
+      } else {
+        this._bargeInFrames = 0;
+      }
+      return;
+    }
+
+    if (this.processingTurn) return;
+
+    const speechThreshold = Math.max(0.018, this._noiseFloor * 2.7);
+    const keepThreshold = Math.max(0.012, speechThreshold * 0.65);
+
+    if (!this._recording) {
+      if (rms >= speechThreshold) {
+        this._beginRecording(now);
+      } else {
+        // Slowly adapt ambient noise floor while quiet
+        this._noiseFloor = this._noiseFloor * 0.96 + Math.min(rms, 0.04) * 0.04;
+      }
+    } else {
+      this._recordedChunks.push(copy);
+      if (rms >= keepThreshold) {
+        this._lastVoiceMs = now;
+      }
+
+      const elapsedMs = now - this._speechStartMs;
+      const silenceMs = now - this._lastVoiceMs;
+
+      if (silenceMs >= 880 || elapsedMs >= 24000) {
+        const chunks = this._recordedChunks;
+        const speechDurMs = this._lastVoiceMs - this._speechStartMs;
+        this._resetRecording();
+
+        // Ignore tiny accidental clicks/taps (< 240ms of speech)
+        if (speechDurMs >= 240 && chunks.length > 0) {
+          const wavBlob = encodeWav16kMono(chunks, this._sampleRate, 16000);
+          if (wavBlob) {
+            this.onAudioUtterance?.(wavBlob, speechDurMs);
+          }
+        }
+      }
+    }
+  }
+
+  _beginRecording(now) {
+    this._recording = true;
+    this._speechStartMs = now;
+    this._lastVoiceMs = now;
+    this._recordedChunks = this._preRoll.map((c) => new Float32Array(c));
+    this.onSpeechStart?.();
+  }
+
+  _resetRecording() {
+    this._recording = false;
+    this._recordedChunks = [];
+    this._bargeInFrames = 0;
+  }
+
+  _startBrowserMode() {
+    if (!this.hasBrowserRecognition) {
+      this.onError?.(
+        "Этот провайдер не поддерживает прямое распознавание речи, а в вашем браузере нет встроенного голосового ввода. Используйте Grok/OpenAI или текстовый чат."
+      );
+      this.active = false;
+      return false;
+    }
+    this._startBrowserRecognition();
+    return true;
+  }
+
+  _startBrowserRecognition() {
+    if (!this.active || this.muted || this.avatarSpeaking || this.processingTurn) return;
+    if (this._recognition) return;
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) return;
+
+    const rec = new SR();
+    rec.lang = "ru-RU";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+
+    let finalTranscript = "";
+
+    rec.onresult = (event) => {
+      if (!this.active || this.muted || this.avatarSpeaking) return;
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const txt = res[0]?.transcript || "";
+        if (res.isFinal) finalTranscript += txt + " ";
+        else interim += txt;
+      }
+      if (interim.trim()) {
+        this.onSpeechStart?.();
+        this.onInterimText?.(interim.trim());
+      }
+    };
+
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        this.active = false;
+        this.onError?.("Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.");
+      } else if (e.error === "audio-capture") {
+        this.active = false;
+        this.onError?.("Микрофон не найден на этом устройстве.");
+      }
+    };
+
+    rec.onend = () => {
+      this._recognition = null;
+      const text = finalTranscript.trim();
+      if (text && this.active && !this.muted && !this.avatarSpeaking) {
+        this.onTextUtterance?.(text);
+      } else if (this.active && !this.muted && !this.avatarSpeaking && !this.processingTurn) {
+        this._scheduleBrowserRestart(320);
+      }
+    };
+
+    this._recognition = rec;
+    try {
+      rec.start();
+    } catch (_) {
+      this._recognition = null;
+      this._scheduleBrowserRestart(500);
+    }
+  }
+
+  _scheduleBrowserRestart(delayMs) {
+    clearTimeout(this._restartTimer);
+    this._restartTimer = setTimeout(() => {
+      this._restartTimer = null;
+      if (this.active && !this.muted && !this.avatarSpeaking && !this.processingTurn && this.mode === "browser") {
+        this._startBrowserRecognition();
+      }
+    }, delayMs);
+  }
+
+  _stopBrowserRecognition() {
+    clearTimeout(this._restartTimer);
+    this._restartTimer = null;
+    if (this._recognition) {
+      const r = this._recognition;
+      this._recognition = null;
+      try { r.onend = null; r.abort(); } catch (_) {}
+    }
+  }
+
+  _teardownAudioGraph() {
+    try { this._processor?.disconnect(); } catch (_) {}
+    try { this._source?.disconnect(); } catch (_) {}
+    try { this._zeroGain?.disconnect(); } catch (_) {}
+    if (this._processor) this._processor.onaudioprocess = null;
+    this._processor = null;
+    this._source = null;
+    this._zeroGain = null;
+    if (this._stream) {
+      for (const track of this._stream.getTracks()) {
+        try { track.stop(); } catch (_) {}
+      }
+      this._stream = null;
+    }
+    if (this._audioCtx) {
+      try { this._audioCtx.close(); } catch (_) {}
+      this._audioCtx = null;
+    }
+  }
+
+  stop() {
+    this.active = false;
+    this.avatarSpeaking = false;
+    this.processingTurn = false;
+    this._resetRecording();
+    this._stopBrowserRecognition();
+    this._teardownAudioGraph();
+    this.onLevel?.(0);
   }
 }

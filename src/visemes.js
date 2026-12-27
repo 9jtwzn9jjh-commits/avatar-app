@@ -1,6 +1,8 @@
 /**
- * Russian text-to-viseme mapping & real-time smoothed lip-sync driver.
- * Supports both timer/boundary-synced browser speech and audio-synced neural TTS.
+ * Russian text-to-viseme mapping & real-time audio-aligned lip-sync driver.
+ * Emphasizes distinct vowel/consonant mouth shapes, crisp full lip closure on м/п/б,
+ * audio-envelope alignment (stripping leading/trailing TTS silence), and synchronized
+ * emotion + action cues.
  */
 
 export const CYR_TO_VISEME = {
@@ -37,15 +39,17 @@ const VOWELS = new Set(["A", "O", "U", "E", "IY"]);
 
 function charDurationUnit(ch, viseme) {
   if (viseme) {
-    if (viseme === "PBM" || viseme === "FV") return 0.78;
-    if (VOWELS.has(viseme)) return 1.32;
-    if (viseme === "SHZH" || viseme === "SZC") return 0.96;
-    if (viseme === "R") return 0.75;
-    return 0.72;
+    // Give bilabials (м/п/б) enough hold so lip closure is clearly visible on screen
+    if (viseme === "PBM") return 1.15;
+    if (viseme === "FV") return 0.92;
+    if (VOWELS.has(viseme)) return 1.38;
+    if (viseme === "SHZH" || viseme === "SZC") return 0.98;
+    if (viseme === "R") return 0.78;
+    return 0.74;
   }
-  if (ch === "," || ch === ";" || ch === ":" || ch === "—") return 2.4;
-  if (ch === "." || ch === "!" || ch === "?" || ch === "…") return 3.6;
-  if (ch === " " || ch === "\n") return 0.55;
+  if (ch === "," || ch === ";" || ch === ":" || ch === "—") return 2.2;
+  if (ch === "." || ch === "!" || ch === "?" || ch === "…") return 3.2;
+  if (ch === " " || ch === "\n") return 0.48;
   return 0;
 }
 
@@ -56,7 +60,7 @@ export function charToViseme(ch) {
 
 export function buildVisemeTimeline(text, rate = 1.0) {
   const safeRate = Math.max(0.6, Math.min(2.0, rate || 1.0));
-  const secPerUnit = 1 / (13.8 * safeRate);
+  const secPerUnit = 1 / (14.2 * safeRate);
 
   const raw = [];
   let cursor = 0;
@@ -74,7 +78,13 @@ export function buildVisemeTimeline(text, rate = 1.0) {
     if (prev && prev.viseme === targetVis && targetVis === "rest") {
       prev.end = cursor + dur;
       prev.charEnd = i + 1;
-    } else if (prev && prev.viseme === targetVis && targetVis !== "PBM" && targetVis !== "FV" && dur < 0.08) {
+    } else if (
+      prev &&
+      prev.viseme === targetVis &&
+      targetVis !== "PBM" &&
+      targetVis !== "FV" &&
+      dur < 0.085
+    ) {
       prev.end = cursor + dur;
       prev.charEnd = i + 1;
     } else {
@@ -92,7 +102,7 @@ export function buildVisemeTimeline(text, rate = 1.0) {
   raw.push({
     viseme: "rest",
     start: cursor,
-    end: cursor + 0.14,
+    end: cursor + 0.12,
     charStart: text.length,
     charEnd: text.length,
   });
@@ -100,7 +110,7 @@ export function buildVisemeTimeline(text, rate = 1.0) {
   return {
     text,
     events: raw,
-    totalDuration: Math.max(0.25, cursor + 0.14),
+    totalDuration: Math.max(0.25, cursor + 0.12),
   };
 }
 
@@ -156,13 +166,15 @@ export class VisemePlayer {
   }
 
   /**
-   * Drive visemes synced to a real playing HTMLAudioElement + Web Audio RMS level.
+   * Drive visemes synced to a real playing HTMLAudioElement + decoded RMS envelope.
+   * Optional audioWindow ({ startSec, endSec }) trims leading/trailing silence in TTS audio
+   * so phonemes land right on the spoken syllables.
    */
   startWithAudio(
     text,
     audioEl,
     getAudioLevel,
-    { emotionCues = [], onEmotionCue = null, onComplete = null } = {}
+    { emotionCues = [], onEmotionCue = null, onComplete = null, audioWindow = null } = {}
   ) {
     this.stop();
     this._timeline = buildVisemeTimeline(text, 1.0);
@@ -175,12 +187,21 @@ export class VisemePlayer {
 
     const tick = () => {
       if (!this._playing) return;
-      const dur = audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0.1
-        ? audioEl.duration
-        : this._timeline.totalDuration;
+      const dur =
+        audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0.1
+          ? audioEl.duration
+          : this._timeline.totalDuration;
       const curTime = audioEl ? Math.max(0, audioEl.currentTime || 0) : 0;
-      const progress = Math.min(1, curTime / dur);
+
+      const winStart = audioWindow && Number.isFinite(audioWindow.startSec) ? audioWindow.startSec : 0;
+      const winEnd =
+        audioWindow && Number.isFinite(audioWindow.endSec) && audioWindow.endSec > winStart + 0.08
+          ? Math.min(dur, audioWindow.endSec)
+          : dur;
+      const activeSpan = Math.max(0.12, winEnd - winStart);
+      const progress = Math.max(0, Math.min(1, (curTime - winStart) / activeSpan));
       const mappedT = progress * this._timeline.totalDuration;
+
       const level = typeof getAudioLevel === "function" ? getAudioLevel() : null;
       this._applyAtTime(mappedT, level);
 
@@ -212,9 +233,9 @@ export class VisemePlayer {
 
   syncToCharIndex(charIndex) {
     if (!this._playing || !this._timeline) return;
-    const ev = this._timeline.events.find(
-      (e) => e.charStart <= charIndex && charIndex < e.charEnd
-    ) || this._timeline.events.find((e) => e.charStart >= charIndex);
+    const ev =
+      this._timeline.events.find((e) => e.charStart <= charIndex && charIndex < e.charEnd) ||
+      this._timeline.events.find((e) => e.charStart >= charIndex);
     if (!ev) return;
 
     this._hasBoundarySync = true;
@@ -239,60 +260,62 @@ export class VisemePlayer {
     }
     const cur = events[idx];
     const next = idx + 1 < events.length ? events[idx + 1] : null;
+    const localU = Math.max(0, Math.min(1, (t - cur.start) / Math.max(0.015, cur.end - cur.start)));
 
+    // Trigger emotion + action cue matching current spoken character
     if (this._emotionCues.length && this._onEmotionCue) {
-      const chIdx = cur.charStart;
-      for (let i = this._emotionCues.length - 1; i >= 0; i--) {
-        if (chIdx >= this._emotionCues[i].startChar) {
-          if (i !== this._lastCueIndex) {
-            this._lastCueIndex = i;
-            this._onEmotionCue(this._emotionCues[i]);
-          }
-          break;
-        }
+      const cIdx = this._emotionCues.findIndex(
+        (c) => cur.charStart >= c.startChar && cur.charStart <= c.endChar
+      );
+      if (cIdx >= 0 && cIdx !== this._lastCueIndex) {
+        this._lastCueIndex = cIdx;
+        this._onEmotionCue(this._emotionCues[cIdx]);
       }
     }
 
     const weights = {};
-    const dur = Math.max(0.02, cur.end - cur.start);
-    const localU = Math.max(0, Math.min(1, (t - cur.start) / dur));
+    const hasAudio = typeof audioLevel === "number" && Number.isFinite(audioLevel);
 
-    // When real audio energy is available, modulate mouth openness smoothly so silence closes lips
-    const hasAudio = typeof audioLevel === "number" && audioLevel >= 0;
+    // Stronger contrast: quiet pauses relax the mouth, loud syllables articulate distinctly
     const energyScale = hasAudio
-      ? (audioLevel < 0.03 ? 0.15 : Math.min(1.08, 0.45 + audioLevel * 0.72))
-      : 1.0;
+      ? audioLevel < 0.03
+        ? 0.08
+        : Math.min(1.28, 0.72 + audioLevel * 0.75)
+      : 1.12;
 
     if (cur.viseme === "PBM") {
-      const env = Math.sin(Math.min(1, localU * 1.15) * Math.PI);
-      weights.PBM = Math.max(0.75, Math.min(1.0, 0.85 + 0.15 * env));
+      // Crisp, unmistakable bilabial closure on м/п/б even during loud speech
+      const env = Math.sin(Math.min(1, localU * 1.1) * Math.PI);
+      weights.PBM = Math.max(0.88, Math.min(1.0, 0.92 + 0.08 * env));
     } else if (cur.viseme === "FV") {
-      weights.FV = 0.9 * Math.max(0.65, energyScale);
+      weights.FV = Math.min(1.0, 0.98 * Math.max(0.7, energyScale));
     } else if (cur.viseme !== "rest") {
-      const baseW = (VOWELS.has(cur.viseme) ? 0.92 : 0.82) * energyScale;
-      if (next && next.viseme !== cur.viseme && localU > 0.68) {
-        const blend = (localU - 0.68) / 0.32;
+      const baseGain = VOWELS.has(cur.viseme) ? 1.02 : 0.88;
+      const baseW = Math.min(1.15, baseGain * energyScale);
+
+      if (next && next.viseme !== cur.viseme && localU > 0.66) {
+        const blend = (localU - 0.66) / 0.34;
         if (next.viseme === "PBM") {
-          weights[cur.viseme] = baseW * (1 - blend * 0.85);
-          weights.PBM = blend * 0.85;
+          weights[cur.viseme] = baseW * (1 - blend * 0.92);
+          weights.PBM = Math.min(1.0, blend * 0.95);
         } else if (next.viseme === "rest") {
-          weights[cur.viseme] = baseW * (1 - blend * 0.65);
+          weights[cur.viseme] = baseW * (1 - blend * 0.72);
         } else {
-          weights[cur.viseme] = baseW * (1 - blend * 0.45);
-          weights[next.viseme] = (weights[next.viseme] || 0) + 0.72 * energyScale * blend * 0.45;
+          weights[cur.viseme] = baseW * (1 - blend * 0.42);
+          weights[next.viseme] = (weights[next.viseme] || 0) + 0.78 * energyScale * blend * 0.45;
         }
       } else {
         weights[cur.viseme] = baseW;
       }
-    } else if (hasAudio && audioLevel > 0.14) {
-      // Audio is still speaking during a punctuation slot — keep subtle natural vowel motion
-      weights.A = Math.min(0.45, audioLevel * 0.5);
+    } else if (hasAudio && audioLevel > 0.16) {
+      // Spoken audio still audible during punctuation slot -> subtle open vowel
+      weights.A = Math.min(0.42, audioLevel * 0.48);
     }
 
-    if (weights.PBM > 0.4 || (this._lastWeights.PBM || 0) > 0.4) {
-      this.avatar._visemeSpeed = 30.0;
+    if (weights.PBM > 0.35 || (this._lastWeights.PBM || 0) > 0.35) {
+      this.avatar._visemeSpeed = 44.0;
     } else {
-      this.avatar._visemeSpeed = 20.0;
+      this.avatar._visemeSpeed = 28.0;
     }
     this._lastWeights = weights;
     this.avatar.setVisemeWeights(weights);
