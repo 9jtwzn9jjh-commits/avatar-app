@@ -1,5 +1,13 @@
 /**
- * JESS 60 FPS Direct Multi-Step Real-Frame WebGL Avatar Engine (v5.0)
+ * JESS v9 Living-Video + Tracked Symmetric Optical-Flow Avatar Engine
+ * - Base: 15s seamless-loop 720p living video of Jess (real breathing, shoulders, auburn hair,
+ *   organic micro head motion, steady eye contact, zero lighting flicker), with automatic
+ *   static neutral.webp fallback & 2D Canvas fallback for older browsers / WebGL context loss.
+ * - Tracking: Per-frame MediaPipe 478-pt similarity transform locked via requestVideoFrameCallback
+ *   (fallback to video.currentTime) so facial overlays stay pixel-locked onto her moving head.
+ * - Expressions & Lip-Sync: Symmetric 2-sided GPU DIS optical-flow morphing across recalibrated
+ *   LivePortrait upper-face emotions & emotion-tinted viseme tiles (ZERO ghosting, ZERO seams).
+ * - Blink Lock: Synchronizes overlay eyelids with real video blink timestamps (zero double-blinks).
  */
 
 import {
@@ -7,113 +15,78 @@ import {
   MOTION_ACTIONS,
   ACTION_ALIASES,
   resolveCompatibleAction,
-} from "./behavior_director.js?v=20261227n";
+} from "./behavior_director.js?v=20261228a";
 
-const ASSET_VERSION = "20261227n";
+const ASSET_VERSION = "20261228a";
 
 const VISEME_LIST = [
   "rest", "PBM", "A", "O", "U", "E", "IY", "FV", "SHZH", "SZC", "TDNL", "R", "KGH",
 ];
 
-const VISEME_TO_IDX = {
-  rest: -1,
-  PBM: 0, A: 1, O: 2, U: 3, E: 4, IY: 5,
-  FV: 6, SHZH: 7, SZC: 8, TDNL: 9, R: 10, KGH: 11,
-};
-
+// Emotion -> upper tile, resting lower tile, speaking tint family, subtle natural posture bias
 const EMOTION_MAP = {
-  neutral:       { base: "calm",     upper: "neutral",      family: "neutral", restFam: "neutral", restTile: 0 },
-  calm:          { base: "calm",     upper: "neutral",      family: "neutral", restFam: "neutral", restTile: 0 },
-  warm:          { base: "warm",     upper: "warm",         family: "warm",    restFam: "warm",    restTile: 0 },
-  smile:         { base: "warm",     upper: "warm",         family: "warm",    restFam: "warm",    restTile: 0 },
-  friendly:      { base: "warm",     upper: "warm",         family: "warm",    restFam: "warm",    restTile: 0 },
-  confident:     { base: "warm",     upper: "warm",         family: "warm",    restFam: "warm",    restTile: 0 },
-  happy:         { base: "happy",    upper: "happy",        family: "warm",    restFam: "neutral", restTile: 37 },
-  joy:           { base: "happy",    upper: "happy",        family: "warm",    restFam: "neutral", restTile: 37 },
-  excited:       { base: "happy",    upper: "happy",        family: "warm",    restFam: "neutral", restTile: 37 },
-  laughter:      { base: "happy",    upper: "happy",        family: "warm",    restFam: "neutral", restTile: 37 },
-  thinking:      { base: "thinking", upper: "thinking",     family: "serious", restFam: "neutral", restTile: 39 },
-  focus:         { base: "thinking", upper: "brow_knit",    family: "serious", restFam: "neutral", restTile: 39 },
-  concentration: { base: "thinking", upper: "brow_knit",    family: "serious", restFam: "neutral", restTile: 39 },
-  frown:         { base: "thinking", upper: "brow_knit",    family: "serious", restFam: "neutral", restTile: 40 },
-  doubt:         { base: "thinking", upper: "brow_arch",    family: "serious", restFam: "neutral", restTile: 39 },
-  skeptical:     { base: "irony",    upper: "irony",        family: "irony",   restFam: "irony",   restTile: 0 },
-  irony:         { base: "irony",    upper: "irony",        family: "irony",   restFam: "irony",   restTile: 0 },
-  playful:       { base: "irony",    upper: "irony",        family: "irony",   restFam: "irony",   restTile: 0 },
-  empathy:       { base: "empathy",  upper: "empathy",      family: "serious", restFam: "neutral", restTile: 40 },
-  apologetic:    { base: "empathy",  upper: "brow_concern", family: "serious", restFam: "neutral", restTile: 40 },
-  interest:      { base: "surprise", upper: "brow_flash",   family: "neutral", restFam: "neutral", restTile: 0 },
-  curious:       { base: "surprise", upper: "brow_arch",    family: "neutral", restFam: "neutral", restTile: 0 },
-  surprise:      { base: "surprise", upper: "surprise",     family: "neutral", restFam: "neutral", restTile: 38 },
+  neutral:       { base: "calm",     upper: "neutral",      restLower: "rest",            tint: "neutral", roll:  0.000, zoom: 1.000 },
+  calm:          { base: "calm",     upper: "neutral",      restLower: "rest",            tint: "neutral", roll:  0.000, zoom: 1.000 },
+  warm:          { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.012, zoom: 1.004 },
+  smile:         { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.012, zoom: 1.004 },
+  friendly:      { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.014, zoom: 1.004 },
+  confident:     { base: "warm",     upper: "warm",         restLower: "warm_smile",      tint: "warm",    roll:  0.006, zoom: 1.006 },
+  happy:         { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.016, zoom: 1.008 },
+  joy:           { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.018, zoom: 1.008 },
+  excited:       { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.016, zoom: 1.010 },
+  laughter:      { base: "happy",    upper: "happy",        restLower: "happy_smile",     tint: "warm",    roll:  0.018, zoom: 1.010 },
+  thinking:      { base: "thinking", upper: "thinking",     restLower: "thinking_ponder", tint: "serious", roll: -0.014, zoom: 1.012 },
+  focus:         { base: "thinking", upper: "brow_knit",    restLower: "thinking_ponder", tint: "serious", roll: -0.010, zoom: 1.014 },
+  concentration: { base: "thinking", upper: "brow_knit",    restLower: "thinking_ponder", tint: "serious", roll: -0.012, zoom: 1.014 },
+  frown:         { base: "thinking", upper: "brow_knit",    restLower: "empathy_soft",    tint: "serious", roll: -0.010, zoom: 1.010 },
+  doubt:         { base: "thinking", upper: "brow_arch",    restLower: "thinking_ponder", tint: "serious", roll: -0.016, zoom: 1.008 },
+  skeptical:     { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.030, zoom: 1.006 },
+  irony:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.032, zoom: 1.006 },
+  playful:       { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.028, zoom: 1.006 },
+  smirk:         { base: "irony",    upper: "irony",        restLower: "irony_smirk",     tint: "irony",   roll: -0.030, zoom: 1.006 },
+  empathy:       { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.036, zoom: 1.014 },
+  compassion:    { base: "empathy",  upper: "empathy",      restLower: "empathy_soft",    tint: "serious", roll:  0.036, zoom: 1.014 },
+  sad:           { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.032, zoom: 1.010 },
+  concern:       { base: "empathy",  upper: "brow_concern", restLower: "empathy_soft",    tint: "serious", roll:  0.030, zoom: 1.012 },
+  curious:       { base: "surprise", upper: "brow_flash",   restLower: "warm_smile",      tint: "neutral", roll:  0.018, zoom: 1.010 },
+  surprise:      { base: "surprise", upper: "surprise",     restLower: "surprise_open",   tint: "neutral", roll:  0.008, zoom: 1.012 },
+  surprised:     { base: "surprise", upper: "surprise",     restLower: "surprise_open",   tint: "neutral", roll:  0.008, zoom: 1.012 },
 };
 
-const FACIAL_ACTION_MAP = {
-  "brow.flash":     { slot: "upper", tile: "brow_flash",   dur: 0.72, strength: 0.90 },
-  "brow.arch":      { slot: "upper", tile: "brow_arch",    dur: 1.15, strength: 0.95 },
-  "brow.knit":      { slot: "upper", tile: "brow_knit",    dur: 1.10, strength: 0.92 },
-  "brow.concern":   { slot: "upper", tile: "brow_concern", dur: 1.30, strength: 0.95 },
-  "brow.puzzle":    { slot: "upper", tile: "brow_knit",    dur: 1.15, strength: 0.85 },
-  "eyes.open":      { slot: "upper", tile: "surprise",     dur: 0.90, strength: 0.85 },
-  "eyes.inspect":   { slot: "upper", tile: "eyes_inspect", dur: 1.15, strength: 0.92 },
-  "eyes.soft":      { slot: "upper", tile: "eyes_soft",    dur: 1.35, strength: 0.90 },
-  "eyes.wry":       { slot: "upper", tile: "irony",        dur: 1.15, strength: 0.92 },
-  "blink":          { slot: "blink", dur: 0.16 },
-  "wink":           { slot: "wink",  dur: 0.42 },
-  "gaze.micro":     { slot: "gaze",  tile: "gaze_right",   dur: 0.45 },
-  "gaze.aside":     { slot: "gaze",  tile: "gaze_left",    dur: 0.55 },
-  "gaze.notes":     { slot: "gaze",  tile: "gaze_down",    dur: 0.55 },
-  "gaze.recall":    { slot: "gaze",  tile: "gaze_up",      dur: 0.55 },
-  "gaze.lower":     { slot: "gaze",  tile: "gaze_down",    dur: 0.50 },
-  "gaze.up":        { slot: "gaze",  tile: "gaze_up",      dur: 0.50 },
-  "gaze.check":     { slot: "gaze",  tile: "gaze_right",   dur: 0.45 },
-  "gaze.return":    { slot: "gaze",  tile: null,           dur: 0.25 },
+const UPPER_ACTIONS = {
+  "brow.flash":      { tile: "brow_flash",   dur: 0.60, strength: 0.85 },
+  "brow.arch":       { tile: "brow_arch",    dur: 1.05, strength: 0.90 },
+  "brow.knit":       { tile: "brow_knit",    dur: 1.05, strength: 0.88 },
+  "brow.concern":    { tile: "brow_concern", dur: 1.15, strength: 0.90 },
+  "eyes.inspect":    { tile: "eyes_inspect", dur: 0.95, strength: 0.85 },
+  "eyes.soft":       { tile: "eyes_soft",    dur: 1.15, strength: 0.85 },
+  "eyes.wink":       { tile: "wink",         dur: 0.55, strength: 0.95 },
+  "gaze.left":       { tile: "gaze_left",    dur: 0.72, strength: 0.78 },
+  "gaze.right":      { tile: "gaze_right",   dur: 0.72, strength: 0.78 },
+  "gaze.recall":     { tile: "gaze_up",      dur: 0.82, strength: 0.78 },
+  "gaze.down_soft":  { tile: "gaze_down",    dur: 0.78, strength: 0.78 },
 };
 
-function evalMotionAction(id, u, sideSign = 1) {
-  const out = { yaw: 0, pitch: 0, roll: 0, zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
-  const s = Math.sin(u * Math.PI);
-  const ease = u < 0.25 ? Math.sin((u / 0.25) * (Math.PI / 2)) : u > 0.72 ? Math.cos(((u - 0.72) / 0.28) * (Math.PI / 2)) : 1.0;
+const LOWER_ACTIONS = {
+  "smile.polite":    { tile: "warm_smile",      dur: 1.15, strength: 0.85 },
+  "smile.genuine":   { tile: "happy_smile",     dur: 1.25, strength: 0.90 },
+  "mouth.ponder":    { tile: "thinking_ponder", dur: 1.10, strength: 0.85 },
+  "mouth.smirk":     { tile: "irony_smirk",     dur: 1.10, strength: 0.90 },
+};
 
-  switch (id) {
-    case "head.nod":        out.pitch = -0.095 * Math.sin(u * Math.PI * 1.15) * (1 - 0.25 * u); break;
-    case "head.confirm":    out.pitch = -0.085 * Math.sin(u * Math.PI * 2.0) * (1 - 0.2 * u); break;
-    case "head.no":         out.yaw = 0.085 * sideSign * Math.sin(u * Math.PI * 2.0) * (1 - 0.25 * u); break;
-    case "head.tilt":       out.roll = 0.045 * sideSign * ease; out.yaw = 0.015 * sideSign * ease; break;
-    case "head.turn":       out.yaw = 0.065 * sideSign * ease; break;
-    case "head.lift":       out.pitch = 0.065 * ease; break;
-    case "head.recoil":     out.pitch = 0.055 * ease; out.zoom = -0.024 * ease; break;
-    case "head.bow":        out.pitch = -0.085 * ease; break;
-    case "head.punctuate":  out.pitch = -0.09 * Math.sin(u * Math.PI); break;
-    case "head.weigh":      out.roll = 0.045 * Math.sin(u * Math.PI * 2.0); break;
-    case "torso.engage":    out.zoom = 0.032 * ease; out.pitch = -0.022 * ease; break;
-    case "torso.settle":    out.zoom = -0.024 * ease; break;
-    case "torso.shift":     out.shiftX = 0.018 * sideSign * ease; break;
-    case "torso.address":   out.zoom = 0.018 * ease; break;
-    case "shoulder.shrug":  out.shoulderL = 0.48 * ease; out.shoulderR = 0.48 * ease; break;
-    case "shoulder.one":    if (sideSign > 0) out.shoulderR = 0.50 * ease; else out.shoulderL = 0.50 * ease; break;
-    case "shoulder.breathe":out.shoulderL = 0.20 * s; out.shoulderR = 0.20 * s; out.zoom = 0.012 * s; break;
-    case "shoulder.guard":  out.shoulderL = 0.36 * ease; out.shoulderR = 0.36 * ease; out.zoom = -0.018 * ease; break;
-    default: break;
-  }
-  return out;
-}
-
-function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
-function smoothstep01(t) { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); }
-function springStep(cur, vel, target, omega, dt) {
-  const f = 1 + 2 * dt * omega;
-  const oo = omega * omega;
-  const hoo = dt * oo;
-  const hhoo = dt * hoo;
-  const detInv = 1 / (f + hhoo);
-  return [(f * cur + dt * vel + hhoo * target) * detInv, (vel + hoo * (target - cur)) * detInv];
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smoothstep(a, b, x) {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 const VERT_SRC = `
 attribute vec2 a_pos;
 varying vec2 v_uv;
 void main() {
-  v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+  v_uv = a_pos * 0.5 + 0.5;
+  v_uv.y = 1.0 - v_uv.y;
   gl_Position = vec4(a_pos, 0.0, 1.0);
 }
 `;
@@ -121,30 +94,37 @@ void main() {
 const FRAG_SRC = `
 precision highp float;
 
-uniform sampler2D u_base;
-uniform sampler2D u_depth;
+uniform sampler2D u_baseTex;   // Living video (or neutral.webp fallback) 768x1024 space
+uniform sampler2D u_torsoTex;  // 768x320 lower torso extension for tall mobile screens
 uniform sampler2D u_upperTex;
-uniform sampler2D u_mouthA;
-uniform sampler2D u_mouthB;
+uniform sampler2D u_upperFlow;
+uniform sampler2D u_lowerTex;
+uniform sampler2D u_lowerFlow;
 
-uniform vec2 u_canvasSize;
-uniform vec2 u_imgSize;
-uniform vec3 u_head;
-uniform vec4 u_body;
-uniform float u_breath;
+uniform vec2  u_canvasSize;
+uniform vec2  u_imgSize;       // 768, 1344 (virtual portrait height)
+uniform float u_maxFlowPx;     // 24.0
 
-uniform vec4 u_uBoxUv;
-uniform vec2 u_uBoxPx;
-uniform vec2 u_uGrid;
-uniform vec4 u_uMorph;
-uniform vec4 u_uOv2;
+// Whole-frame subtle posture: zoom, nodYpx, rollRad
+uniform vec3  u_posture;
 
-uniform vec4 u_lBoxUv;
-uniform vec2 u_lBoxPx;
-uniform vec2 u_lGrid;
-uniform vec4 u_lCur;
-uniform vec4 u_lPrev;
-uniform vec4 u_lRest;
+// Per-frame MediaPipe similarity track: (dx, dy, scale, angle) + refCenter (cx, cy)
+uniform vec4  u_track;
+uniform vec2  u_refCenter;
+
+// Upper-face uniforms
+uniform vec4  u_uBoxPx;        // x, y, w, h in 768x1024 canonical px
+uniform vec2  u_uGrid;         // cols, rows
+uniform vec4  u_uMorph;        // idxA, idxB, tAB, ovIdx
+uniform vec4  u_uState;        // ovWeight, speechBrowW, blinkPos (0..1), upperAlpha (0..1)
+uniform float u_blink25Idx;
+
+// Lower-face uniforms
+uniform vec4  u_lBoxPx;        // x, y, w, h in 768x1024 canonical px
+uniform vec2  u_lGrid;         // cols, rows
+uniform vec4  u_lRest;         // restA, restB, restT, speechBlend
+uniform vec4  u_lSpeakA;       // curIdx0, curIdx1, curT, visBlend
+uniform vec4  u_lSpeakB;       // prevIdx0, prevIdx1, prevT, lowerAlpha (0..1)
 
 varying vec2 v_uv;
 
@@ -155,185 +135,227 @@ vec2 tileUv(vec2 grid, float idx, vec2 loc, vec2 pad) {
   return (vec2(c, r) + cl) / grid;
 }
 
-vec3 sampleTile(sampler2D tex, vec2 grid, vec2 boxPx, float idx, vec2 loc) {
-  return texture2D(tex, tileUv(grid, idx, loc, 1.0 / boxPx)).rgb;
+vec2 decodeFlow(sampler2D fTex, vec2 grid, float idx, vec2 loc, vec2 boxPx) {
+  vec2 enc = texture2D(fTex, tileUv(grid, idx, loc, vec2(0.015, 0.020))).rg;
+  vec2 px = (enc - 0.5019608) * 2.0 * u_maxFlowPx;
+  return px / boxPx;
 }
 
-vec3 samplePairCrisp(sampler2D tex, vec2 grid, vec2 boxPx, float iA, float iB, float t, vec2 loc) {
-  if (t <= 0.002 || abs(iA - iB) < 0.5) return sampleTile(tex, grid, boxPx, iA, loc);
-  if (t >= 0.998) return sampleTile(tex, grid, boxPx, iB, loc);
-  vec3 cA = sampleTile(tex, grid, boxPx, iA, loc);
-  vec3 cB = sampleTile(tex, grid, boxPx, iB, loc);
-  return mix(cA, cB, smoothstep(0.22, 0.78, t));
-}
-
-vec3 evalFamilySpeech(sampler2D tex, vec2 loc) {
-  vec3 curCol = samplePairCrisp(tex, u_lGrid, u_lBoxPx, u_lCur.x, u_lCur.y, u_lCur.z, loc);
-  float vb = clamp(u_lCur.w, 0.0, 1.0);
-  if (vb >= 0.995) return curCol;
-  vec3 prevCol = samplePairCrisp(tex, u_lGrid, u_lBoxPx, u_lPrev.x, u_lPrev.y, u_lPrev.z, loc);
-  return mix(prevCol, curCol, smoothstep(0.08, 0.92, vb));
-}
-
-vec3 evalLowerFull(vec2 loc) {
-  float famT = smoothstep(0.0, 1.0, clamp(u_lPrev.w, 0.0, 1.0));
-  float spW = smoothstep(0.0, 1.0, clamp(u_lRest.w, 0.0, 1.0));
-
-  vec3 speechCol;
-  if (famT <= 0.002) {
-    speechCol = evalFamilySpeech(u_mouthA, loc);
-  } else if (famT >= 0.998) {
-    speechCol = evalFamilySpeech(u_mouthB, loc);
-  } else {
-    speechCol = mix(evalFamilySpeech(u_mouthA, loc), evalFamilySpeech(u_mouthB, loc), famT);
+// Symmetric 2-sided optical-flow morph between ANY two tiles A and B (ZERO ghosting!)
+vec3 flowMorphPair(
+  sampler2D cTex, sampler2D fTex, vec2 grid, vec2 boxPx,
+  float iA, float iB, float t, float sLo, float sHi, vec2 loc, out vec2 fOut
+) {
+  vec2 pad = 1.0 / boxPx;
+  if (t <= 0.002 || abs(iA - iB) < 0.5) {
+    fOut = decodeFlow(fTex, grid, iA, loc, boxPx);
+    return texture2D(cTex, tileUv(grid, iA, loc, pad)).rgb;
   }
-  if (spW >= 0.995) return speechCol;
-
-  float rT = smoothstep(0.0, 1.0, clamp(u_lRest.z, 0.0, 1.0));
-  vec3 restCol;
-  if (rT <= 0.002) {
-    restCol = sampleTile(u_mouthA, u_lGrid, u_lBoxPx, u_lRest.x, loc);
-  } else if (rT >= 0.998) {
-    restCol = sampleTile(u_mouthB, u_lGrid, u_lBoxPx, u_lRest.y, loc);
-  } else {
-    restCol = mix(
-      sampleTile(u_mouthA, u_lGrid, u_lBoxPx, u_lRest.x, loc),
-      sampleTile(u_mouthB, u_lGrid, u_lBoxPx, u_lRest.y, loc),
-      rT
-    );
+  if (t >= 0.998) {
+    fOut = decodeFlow(fTex, grid, iB, loc, boxPx);
+    return texture2D(cTex, tileUv(grid, iB, loc, pad)).rgb;
   }
-  if (spW <= 0.005) return restCol;
-  return mix(restCol, speechCol, spW);
+  vec2 fA = decodeFlow(fTex, grid, iA, loc, boxPx);
+  vec2 fB = decodeFlow(fTex, grid, iB, loc, boxPx);
+  vec2 d = fB - fA;
+  vec3 cA = texture2D(cTex, tileUv(grid, iA, loc - d * t, pad)).rgb;
+  vec3 cB = texture2D(cTex, tileUv(grid, iB, loc + d * (1.0 - t), pad)).rgb;
+  fOut = mix(fA, fB, t);
+  return mix(cA, cB, smoothstep(sLo, sHi, t));
 }
 
-vec3 evalUpperFull(vec2 loc) {
-  vec3 col = samplePairCrisp(u_upperTex, u_uGrid, u_uBoxPx, u_uMorph.x, u_uMorph.y, u_uMorph.z, loc);
-  float ovW = clamp(u_uOv2.x, 0.0, 1.0);
-  if (ovW > 0.005) {
-    vec3 ovCol = sampleTile(u_upperTex, u_uGrid, u_uBoxPx, u_uMorph.w, loc);
-    col = mix(col, ovCol, smoothstep(0.10, 0.90, ovW));
-  }
-  float bp = clamp(u_uOv2.y, 0.0, 1.0);
-  if (bp > 0.005) {
-    float b25 = u_uOv2.z;
-    float seg = bp * 4.0;
-    if (seg <= 1.0) {
-      col = mix(col, sampleTile(u_upperTex, u_uGrid, u_uBoxPx, b25, loc), smoothstep(0.24, 0.76, seg));
-    } else if (seg <= 2.0) {
-      col = samplePairCrisp(u_upperTex, u_uGrid, u_uBoxPx, b25, b25 + 1.0, seg - 1.0, loc);
-    } else if (seg <= 3.0) {
-      col = samplePairCrisp(u_upperTex, u_uGrid, u_uBoxPx, b25 + 1.0, b25 + 2.0, seg - 2.0, loc);
-    } else {
-      col = samplePairCrisp(u_upperTex, u_uGrid, u_uBoxPx, b25 + 2.0, b25 + 3.0, seg - 3.0, loc);
-    }
+// Upper face evaluation: base emotion -> speech brow -> action/gaze overlay -> crisp blink
+vec3 evalUpperBase(vec2 loc, out vec2 fOut) {
+  return flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx.zw, u_uMorph.x, u_uMorph.y, u_uMorph.z, 0.08, 0.92, loc, fOut);
+}
+
+vec3 evalUpperWithBrow(vec2 loc, out vec2 fOut) {
+  vec2 pad = 1.0 / u_uBoxPx.zw;
+  vec2 fBase;
+  vec3 col = evalUpperBase(loc, fBase);
+  fOut = fBase;
+  float sbW = u_uState.y;
+  if (sbW > 0.005) {
+    vec2 fBr = decodeFlow(u_upperFlow, u_uGrid, 7.0, loc, u_uBoxPx.zw);
+    vec2 d = fBr - fBase;
+    vec2 fTmp;
+    vec3 cA = evalUpperBase(loc - d * sbW, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, 7.0, loc + d * (1.0 - sbW), pad)).rgb;
+    col = mix(cA, cB, smoothstep(0.12, 0.88, sbW));
+    fOut = mix(fBase, fBr, sbW);
   }
   return col;
 }
 
-float regionMask(vec2 loc, float rx, float ry, float innerR) {
-  vec2 d = (loc - 0.5) / vec2(rx, ry);
-  float r = length(d);
-  if (r >= 1.0) return 0.0;
-  if (r <= innerR) return 1.0;
-  float t = (r - innerR) / (1.0 - innerR);
-  return 0.5 + 0.5 * cos(3.14159265 * t);
+vec3 evalUpperWithOverlay(vec2 loc, out vec2 fOut) {
+  vec2 pad = 1.0 / u_uBoxPx.zw;
+  vec2 fBase;
+  vec3 col = evalUpperWithBrow(loc, fBase);
+  fOut = fBase;
+  float ovW = u_uState.x;
+  if (ovW > 0.005) {
+    float ovIdx = u_uMorph.w;
+    vec2 fOv = decodeFlow(u_upperFlow, u_uGrid, ovIdx, loc, u_uBoxPx.zw);
+    vec2 d = fOv - fBase;
+    vec2 fTmp;
+    vec3 cA = evalUpperWithBrow(loc - d * ovW, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, ovIdx, loc + d * (1.0 - ovW), pad)).rgb;
+    col = mix(cA, cB, smoothstep(0.12, 0.88, ovW));
+    fOut = mix(fBase, fOv, ovW);
+  }
+  return col;
 }
 
-vec4 sampleStudioWall(float x) {
-  return mix(texture2D(u_base, vec2(0.03, 0.015)), texture2D(u_base, vec2(0.97, 0.015)), clamp(x, 0.0, 1.0));
+vec3 evalUpperFull(vec2 loc) {
+  vec2 pad = 1.0 / u_uBoxPx.zw;
+  float bp = clamp(u_uState.z, 0.0, 1.0);
+  if (bp <= 0.005) {
+    vec2 fTmp;
+    return evalUpperWithOverlay(loc, fTmp);
+  }
+  float seg = bp * 4.0;
+  float b0 = u_blink25Idx;
+  if (seg <= 1.0) {
+    vec2 fOpen;
+    vec3 cOpen = evalUpperWithOverlay(loc, fOpen);
+    vec2 fB1 = decodeFlow(u_upperFlow, u_uGrid, b0, loc, u_uBoxPx.zw);
+    vec2 d = fB1 - fOpen;
+    vec2 fTmp;
+    vec3 cA = evalUpperWithOverlay(loc - d * seg, fTmp);
+    vec3 cB = texture2D(u_upperTex, tileUv(u_uGrid, b0, loc + d * (1.0 - seg), pad)).rgb;
+    return mix(cA, cB, smoothstep(0.10, 0.90, seg));
+  } else if (seg <= 2.0) {
+    vec2 fTmp;
+    return flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx.zw, b0, b0 + 1.0, seg - 1.0, 0.10, 0.90, loc, fTmp);
+  } else if (seg <= 3.0) {
+    vec2 fTmp;
+    return flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx.zw, b0 + 1.0, b0 + 2.0, seg - 2.0, 0.10, 0.90, loc, fTmp);
+  } else {
+    vec2 fTmp;
+    return flowMorphPair(u_upperTex, u_upperFlow, u_uGrid, u_uBoxPx.zw, b0 + 2.0, b0 + 3.0, seg - 3.0, 0.10, 0.90, loc, fTmp);
+  }
+}
+
+// Lower face evaluation: speaking viseme morph + emotion rest mouth morph
+vec3 evalSpeakViseme(vec2 loc, out vec2 fOut) {
+  vec2 fCur;
+  vec3 cCur = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakA.x, u_lSpeakA.y, u_lSpeakA.z, 0.10, 0.90, loc, fCur);
+  float vb = clamp(u_lSpeakA.w, 0.0, 1.0);
+  if (vb >= 0.995) {
+    fOut = fCur;
+    return cCur;
+  }
+  vec2 fPrev;
+  vec3 cPrev = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakB.x, u_lSpeakB.y, u_lSpeakB.z, 0.10, 0.90, loc, fPrev);
+  vec2 d = fCur - fPrev;
+  vec2 fTmp;
+  vec3 wPrev = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakB.x, u_lSpeakB.y, u_lSpeakB.z, 0.10, 0.90, loc - d * vb, fTmp);
+  vec3 wCur  = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lSpeakA.x, u_lSpeakA.y, u_lSpeakA.z, 0.10, 0.90, loc + d * (1.0 - vb), fTmp);
+  fOut = mix(fPrev, fCur, vb);
+  return mix(wPrev, wCur, smoothstep(0.12, 0.88, vb));
+}
+
+vec3 evalLowerFull(vec2 loc) {
+  float sb = clamp(u_lRest.w, 0.0, 1.0);
+  vec2 fRest;
+  if (sb <= 0.005) {
+    return flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc, fRest);
+  }
+  if (sb >= 0.995) {
+    vec2 fSp;
+    return evalSpeakViseme(loc, fSp);
+  }
+  vec3 cRest = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc, fRest);
+  vec2 fSp;
+  vec3 cSp = evalSpeakViseme(loc, fSp);
+  vec2 d = fSp - fRest;
+  vec2 fTmp;
+  vec3 wRest = flowMorphPair(u_lowerTex, u_lowerFlow, u_lGrid, u_lBoxPx.zw, u_lRest.x, u_lRest.y, u_lRest.z, 0.10, 0.90, loc - d * sb, fTmp);
+  vec3 wSp   = evalSpeakViseme(loc + d * (1.0 - sb), fTmp);
+  return mix(wRest, wSp, smoothstep(0.12, 0.88, sb));
+}
+
+vec3 sampleBasePortrait(vec2 pPx) {
+  // Top 0..1024 is living video (or neutral.webp); 1024..1344 is torso_ext.webp
+  if (pPx.y <= 1006.0) {
+    vec2 uv = clamp(vec2(pPx.x / 768.0, pPx.y / 1024.0), vec2(0.001), vec2(0.999));
+    return texture2D(u_baseTex, uv).rgb;
+  } else if (pPx.y < 1024.0) {
+    float t = smoothstep(1006.0, 1024.0, pPx.y);
+    vec2 uvA = clamp(vec2(pPx.x / 768.0, pPx.y / 1024.0), vec2(0.001), vec2(0.999));
+    vec2 uvB = clamp(vec2(pPx.x / 768.0, 0.004), vec2(0.001), vec2(0.999));
+    return mix(texture2D(u_baseTex, uvA).rgb, texture2D(u_torsoTex, uvB).rgb, t);
+  } else {
+    vec2 uv = clamp(vec2(pPx.x / 768.0, (pPx.y - 1024.0) / 320.0), vec2(0.001), vec2(0.999));
+    return texture2D(u_torsoTex, uv).rgb;
+  }
 }
 
 void main() {
+  // Cover-fit virtual 768x1344 portrait onto canvas, anchored nicely so head sits in upper-middle
   float cAsp = u_canvasSize.x / max(1.0, u_canvasSize.y);
-  float iAsp = u_imgSize.x / max(1.0, u_imgSize.y);
+  float iAsp = u_imgSize.x / u_imgSize.y;
   vec2 uv = v_uv;
-
-  if (cAsp < 0.60) {
-    float scaleX = 0.96;
-    float scaleY = scaleX * (iAsp / max(0.25, cAsp));
-    uv.x = (uv.x - 0.5) * scaleX + 0.5;
-    uv.y = uv.y * scaleY - 0.105;
-  } else if (cAsp < 0.90) {
-    float scaleX = 1.0;
-    float scaleY = scaleX * (iAsp / cAsp);
-    uv.y = uv.y * scaleY - 0.025;
+  if (cAsp > iAsp) {
+    // Wider than 768:1344 -> crop bottom torso naturally, keep head framed
+    float scaleY = iAsp / cAsp;
+    uv.y = uv.y * scaleY + (1.0 - scaleY) * 0.08;
   } else {
-    float scaleY = 0.80;
-    float scaleX = scaleY * (cAsp / iAsp);
+    float scaleX = cAsp / iAsp;
     uv.x = (uv.x - 0.5) * scaleX + 0.5;
-    uv.y = uv.y * scaleY - 0.045;
   }
 
-  float zoom = 1.0 + u_body.x + u_breath * 0.003;
-  vec2 zoomPivot = vec2(0.5, 0.34);
-  uv = (uv - zoomPivot) / zoom + zoomPivot;
+  // Convert to virtual portrait pixels (768 x 1344)
+  vec2 p = uv * u_imgSize;
 
-  vec2 dUv = clamp(uv, 0.002, 0.998);
-  vec3 dmap = texture2D(u_depth, dUv).rgb;
-  float depth = dmap.r;
-  float headPart = dmap.b;
-  float torsoPart = 1.0 - headPart;
+  // Apply subtle whole-frame emotion posture (zoom, nodY, gentle tilt around chest/face pivot)
+  vec2 pivot = vec2(384.0, 560.0);
+  vec2 q = p - pivot;
+  float zoom = max(0.95, u_posture.x);
+  q /= zoom;
+  q.y -= u_posture.y;
+  float cr = cos(-u_posture.z);
+  float sr = sin(-u_posture.z);
+  q = vec2(cr * q.x - sr * q.y, sr * q.x + cr * q.y);
+  vec2 pVid = q + pivot;
 
-  float bodyShiftX = -u_body.y * (0.48 + 0.52 * torsoPart);
+  // 1) Sample living video base
+  vec3 col = sampleBasePortrait(pVid);
 
-  float leftSh = exp(-pow((uv.x - 0.20) / 0.28, 2.0));
-  float rightSh = exp(-pow((uv.x - 0.80) / 0.28, 2.0));
-  float shWeight = smoothstep(0.42, 0.58, uv.y) * smoothstep(0.99, 0.82, uv.y);
-  float shLift = (u_body.z * leftSh + u_body.w * rightSh) * 0.050 * shWeight
-               + u_breath * 0.004 * (0.5 + 0.5 * (leftSh + rightSh)) * shWeight;
-  float shHunchX = (uv.x - 0.5) * (u_body.z * leftSh + u_body.w * rightSh) * 0.060 * shWeight;
+  // 2) Inverse MediaPipe similarity transform: video pixel -> canonical 768x1024 face pixel
+  vec2 rel = pVid - u_refCenter - u_track.xy;
+  float invS = 1.0 / max(0.5, u_track.z);
+  float ca = cos(-u_track.w) * invS;
+  float sa = sin(-u_track.w) * invS;
+  vec2 pCan = u_refCenter + vec2(ca * rel.x - sa * rel.y, sa * rel.x + ca * rel.y);
 
-  vec2 warpedUv = uv + vec2(bodyShiftX + shHunchX, shLift);
-
-  float roll = u_head.z * headPart;
-  if (abs(roll) > 0.0002) {
-    vec2 rp = vec2(0.50, 0.50);
-    vec2 q = warpedUv - rp;
-    float cr = cos(roll);
-    float sr = sin(roll);
-    q.x *= iAsp;
-    vec2 rq = vec2(q.x * cr - q.y * sr, q.x * sr + q.y * cr);
-    rq.x /= iAsp;
-    warpedUv = rq + rp;
-  }
-
-  vec2 headMove = vec2(
-    -u_head.x * (0.058 + 0.048 * depth) * headPart,
-    u_head.y * (0.068 + 0.034 * depth) * headPart
-  );
-  vec2 finalUv = warpedUv + headMove;
-
-  if (finalUv.y < 0.002) {
-    gl_FragColor = sampleStudioWall(v_uv.x);
-    return;
-  }
-  if (finalUv.x < 0.003 || finalUv.x > 0.997) {
-    vec4 wall = sampleStudioWall(finalUv.x < 0.5 ? 0.02 : 0.98);
-    float edgeT = smoothstep(0.56, 0.70, finalUv.y);
-    vec4 edgeCol = texture2D(u_base, vec2(clamp(finalUv.x, 0.004, 0.996), clamp(finalUv.y, 0.004, 0.996)));
-    gl_FragColor = mix(wall, edgeCol, edgeT * smoothstep(0.08, 0.0, abs(finalUv.x - clamp(finalUv.x, 0.0, 1.0))));
-    return;
-  }
-  if (finalUv.y > 0.996) {
-    gl_FragColor = texture2D(u_base, vec2(clamp(finalUv.x, 0.004, 0.996), 0.995));
-    return;
-  }
-
-  vec3 col = texture2D(u_base, finalUv).rgb;
-
-  vec2 lLoc = (finalUv - u_lBoxUv.xy) / u_lBoxUv.zw;
-  if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
-    float lm = regionMask(lLoc, 0.48, 0.48, 0.70);
-    if (lm > 0.001) {
-      col = mix(col, evalLowerFull(lLoc), lm);
+  // 3) Tracked Upper-Face Emotion / Action / Blink Overlay
+  float uAlpha = clamp(u_uState.w, 0.0, 1.0);
+  if (uAlpha > 0.004) {
+    vec2 uLoc = (pCan - u_uBoxPx.xy) / u_uBoxPx.zw;
+    if (uLoc.x > 0.0 && uLoc.x < 1.0 && uLoc.y > 0.0 && uLoc.y < 1.0) {
+      vec2 du = (pCan - vec2(384.0, 340.0)) / vec2(168.0, 86.0);
+      float ur = length(du);
+      float um = smoothstep(1.0, 0.66, ur) * uAlpha;
+      if (um > 0.002) {
+        vec3 uCol = evalUpperFull(uLoc);
+        col = mix(col, uCol, um);
+      }
     }
   }
 
-  vec2 uLoc = (finalUv - u_uBoxUv.xy) / u_uBoxUv.zw;
-  if (uLoc.x > 0.0 && uLoc.x < 1.0 && uLoc.y > 0.0 && uLoc.y < 1.0) {
-    float um = regionMask(uLoc, 0.48, 0.48, 0.70);
-    if (um > 0.001) {
-      col = mix(col, evalUpperFull(uLoc), um);
+  // 4) Tracked Lower-Face Lip-Sync / Emotion Mouth Overlay
+  float lAlpha = clamp(u_lSpeakB.w, 0.0, 1.0);
+  if (lAlpha > 0.004) {
+    vec2 lLoc = (pCan - u_lBoxPx.xy) / u_lBoxPx.zw;
+    if (lLoc.x > 0.0 && lLoc.x < 1.0 && lLoc.y > 0.0 && lLoc.y < 1.0) {
+      vec2 dl = (pCan - vec2(384.0, 546.0)) / vec2(146.0, 106.0);
+      float lr = length(dl);
+      float lm = smoothstep(1.0, 0.64, lr) * lAlpha;
+      if (lm > 0.002) {
+        vec3 lCol = evalLowerFull(lLoc);
+        col = mix(col, lCol, lm);
+      }
     }
   }
 
@@ -343,102 +365,118 @@ void main() {
 
 export class AvatarController {
   constructor(canvas, options = {}) {
-    if (!canvas) throw new Error("AvatarController requires a canvas element");
     this.canvas = canvas;
-    this.assetBase = options.assetBase || "./assets/jess_v4";
-    this.manifest = null;
-
+    this.options = options;
     this._ready = false;
-    this._loadPromise = null;
+    this._disposed = false;
     this._rafId = null;
     this._lastTs = 0;
     this._clock = 0;
     this._fps = 60;
     this._fpsFrames = 0;
-    this._fpsLastTs = 0;
+    this._fpsAccum = 0;
 
+    this.manifest = null;
+    this._assetBase = "";
+    this._images = {};
+    this._videoEl = null;
+    this._videoReady = false;
+    this._videoMediaTime = 0;
+    this._videoFrameDirty = false;
+    this._rvfcHandle = null;
+
+    // WebGL & 2D fallback state
+    this.gl = null;
+    this._ctx2d = null;
+    this._use2D = false;
+    this._prog = null;
+    this._u = {};
+    this._tex = {};
+    this._vbo = null;
+
+    // Behavior director (blinks, subtle occasional micro-glances, nods, breathing)
+    this.director = new BehaviorDirector();
+
+    // Dialogue & emotion state
     this._dialogueState = "idle";
     this._curEmotion = "calm";
     this._targetEmotion = "calm";
+    this._listeningResetTimer = 0;
+    this._speechEnergy = 0;
+    this._speechBrowW = 0;
 
-    this._uFrom = "neutral";
-    this._uTo = "neutral";
+    // Upper-face morph state
+    this._uFrom = 0;
+    this._uTo = 0;
     this._uT = 1.0;
-    this._uSpeed = 2.1;
+    this._uSpeed = 2.6;
+    this._uAlpha = 0.0;
 
-    this._famFrom = "neutral";
-    this._famTo = "neutral";
-    this._famT = 1.0;
-    this._famSpeed = 2.1;
-
-    this._restFrom = { fam: "neutral", tile: 0 };
-    this._restTo = { fam: "neutral", tile: 0 };
+    // Lower-face rest/emotion morph state
+    this._restFrom = 0;
+    this._restTo = 0;
     this._restT = 1.0;
+    this._restSpeed = 2.6;
+    this._curTint = "neutral";
+    this._lAlpha = 0.0;
 
-    this._visTarget = { viseme: "rest", step: 0, active: false };
+    // Lower-face speaking viseme state
     this._visCur = "rest";
-    this._stepCur = 0;
+    this._stepCur = 0.0;
+    this._visTarget = "rest";
+    this._stepTarget = 0.0;
     this._visPrev = "rest";
-    this._stepPrev = 0;
+    this._stepPrev = 0.0;
     this._visBlend = 1.0;
     this._speechBlend = 0.0;
-
-    this._targetVisemes = {};
+    this._speechActive = false;
     this._curVisemes = {};
-    for (const v of VISEME_LIST) {
-      this._targetVisemes[v] = v === "rest" ? 1 : 0;
-      this._curVisemes[v] = v === "rest" ? 1 : 0;
-    }
 
-    this._speechEnergy = 0;
-    this._speechEnergySmooth = 0;
-    this._speechEnergySlow = 0;
-
+    // Actions
     this._upperAction = null;
-    this._winkAction = null;
-    this._motionAction = null;
+    this._lowerAction = null;
     this._actionLog = [];
-    this._listeningResetTimer = 0;
 
-    this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
+    // Subtle whole-frame posture springs (zoom, nodYpx, rollRad)
+    this._postureCur = { zoom: 1.0, nodY: 0.0, roll: 0.0 };
+    this._postureTgt = { zoom: 1.0, nodY: 0.0, roll: 0.0 };
+    this._nodAnim = null;
     this._headCur = { yaw: 0, pitch: 0, roll: 0 };
-    this._headVel = { yaw: 0, pitch: 0, roll: 0 };
-    this._bodyCur = { zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
-    this._bodyVel = { zoom: 0, shiftX: 0, shoulderL: 0, shoulderR: 0 };
 
-    this.director = new BehaviorDirector();
-    this._baseCanvas = document.createElement("canvas");
-    this._baseCtx = this._baseCanvas.getContext("2d", { alpha: false });
-    this._gl = null;
-    this._glReady = false;
-    this._glLost = false;
-    this._ctx2d = null;
-    this._fallbackCanvas = null;
-    this._textures = {};
-    this._mouthImgs = {};
-    this._uLoc = {};
-
-    this._onContextLost = (e) => this._handleContextLost(e);
-    this._onContextRestored = () => this._handleContextRestored();
-    this.canvas.addEventListener("webglcontextlost", this._onContextLost, false);
-    this.canvas.addEventListener("webglcontextrestored", this._onContextRestored, false);
+    // Bind gesture unlock for iOS Safari autoplay
+    this._onUserGesture = () => {
+      if (this._videoEl && this._videoEl.paused) {
+        this._videoEl.play().catch(() => {});
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointerdown", this._onUserGesture, { passive: true });
+      window.addEventListener("touchstart", this._onUserGesture, { passive: true });
+      window.addEventListener("click", this._onUserGesture, { passive: true });
+    }
 
     this._initWebGL();
   }
 
   _initWebGL() {
-    let gl = null;
+    if (!this.canvas) return;
     try {
-      gl = this.canvas.getContext("webgl", { alpha: false, antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: true }) ||
-           this.canvas.getContext("experimental-webgl", { alpha: false, antialias: false, preserveDrawingBuffer: true });
-    } catch {}
-    if (!gl) {
-      this._glReady = false;
-      this._ensureFallback2D();
-      return;
-    }
-    this._gl = gl;
-    this._setupGlResources(gl);
+      const gl = this.canvas.getContext("webgl", {
+        alpha: false,
+        antialias: true,
+        premultipliedAlpha: false,
+        powerPreference: "high-performance",
+        preserveDrawingBuffer: false,
+      }) || this.canvas.getContext("experimental-webgl");
+      if (gl) {
+        this.gl = gl;
+        this._setupGlResources(gl);
+        this.canvas.addEventListener("webglcontextlost", (e) => this._handleContextLost(e), false);
+        this.canvas.addEventListener("webglcontextrestored", () => this._handleContextRestored(), false);
+        return;
+      }
+    } catch (_) {}
+    this._ensureFallback2D();
   }
 
   _setupGlResources(gl) {
@@ -449,108 +487,53 @@ export class AvatarController {
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      throw new Error("WebGL link failed: " + gl.getProgramInfoLog(prog));
+      throw new Error("WebGL link error: " + gl.getProgramInfoLog(prog));
     }
-    this._glProg = prog;
+    this._prog = prog;
     gl.useProgram(prog);
 
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const aPos = gl.getAttribLocation(prog, "a_pos");
-    gl.enableVertexAttribArray(aPos);
-    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    const loc = gl.getAttribLocation(prog, "a_pos");
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+    this._vbo = vbo;
 
-    const makeTex = () => {
-      const t = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      return t;
-    };
-    this._textures = {
-      base: makeTex(),
-      depth: makeTex(),
-      upperTex: makeTex(),
-      mouth_neutral: makeTex(),
-      mouth_warm: makeTex(),
-      mouth_serious: makeTex(),
-      mouth_irony: makeTex(),
-    };
-    this._texturesUploaded = false;
-
-    gl.uniform1i(gl.getUniformLocation(prog, "u_base"), 0);
-    gl.uniform1i(gl.getUniformLocation(prog, "u_depth"), 1);
-    gl.uniform1i(gl.getUniformLocation(prog, "u_upperTex"), 2);
-    gl.uniform1i(gl.getUniformLocation(prog, "u_mouthA"), 3);
-    gl.uniform1i(gl.getUniformLocation(prog, "u_mouthB"), 4);
-
-    this._uLoc = {
-      canvasSize: gl.getUniformLocation(prog, "u_canvasSize"),
-      imgSize: gl.getUniformLocation(prog, "u_imgSize"),
-      head: gl.getUniformLocation(prog, "u_head"),
-      body: gl.getUniformLocation(prog, "u_body"),
-      breath: gl.getUniformLocation(prog, "u_breath"),
-      uBoxUv: gl.getUniformLocation(prog, "u_uBoxUv"),
-      uBoxPx: gl.getUniformLocation(prog, "u_uBoxPx"),
-      uGrid: gl.getUniformLocation(prog, "u_uGrid"),
-      uMorph: gl.getUniformLocation(prog, "u_uMorph"),
-      uOv2: gl.getUniformLocation(prog, "u_uOv2"),
-      lBoxUv: gl.getUniformLocation(prog, "u_lBoxUv"),
-      lBoxPx: gl.getUniformLocation(prog, "u_lBoxPx"),
-      lGrid: gl.getUniformLocation(prog, "u_lGrid"),
-      lCur: gl.getUniformLocation(prog, "u_lCur"),
-      lPrev: gl.getUniformLocation(prog, "u_lPrev"),
-      lRest: gl.getUniformLocation(prog, "u_lRest"),
-    };
-    this._glReady = true;
-    this._glLost = false;
+    const uNames = [
+      "u_baseTex", "u_torsoTex", "u_upperTex", "u_upperFlow", "u_lowerTex", "u_lowerFlow",
+      "u_canvasSize", "u_imgSize", "u_maxFlowPx", "u_posture", "u_track", "u_refCenter",
+      "u_uBoxPx", "u_uGrid", "u_uMorph", "u_uState", "u_blink25Idx",
+      "u_lBoxPx", "u_lGrid", "u_lRest", "u_lSpeakA", "u_lSpeakB",
+    ];
+    this._u = {};
+    for (const n of uNames) this._u[n] = gl.getUniformLocation(prog, n);
   }
 
   _ensureFallback2D() {
-    if (this._ctx2d) return this._ctx2d;
-    if (!this._gl) {
-      try {
-        const c = this.canvas.getContext("2d", { alpha: false });
-        if (c) { this._ctx2d = c; return c; }
-      } catch {}
+    this._use2D = true;
+    this.gl = null;
+    if (this.canvas) {
+      this._ctx2d = this.canvas.getContext("2d");
     }
-    if (!this._fallbackCanvas && this.canvas.parentElement) {
-      const fb = document.createElement("canvas");
-      fb.className = "avatar-fallback-2d";
-      fb.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;";
-      fb.width = this.canvas.width || 768;
-      fb.height = this.canvas.height || 1344;
-      this.canvas.parentElement.appendChild(fb);
-      this._fallbackCanvas = fb;
-      this._ctx2d = fb.getContext("2d", { alpha: false });
-    }
-    if (this._fallbackCanvas) this._fallbackCanvas.style.display = "block";
-    return this._ctx2d;
   }
 
   _handleContextLost(e) {
     e.preventDefault();
-    this._glLost = true;
-    this._glReady = false;
-    this._texturesUploaded = false;
     this._ensureFallback2D();
-    if (this._ready) this._renderFrame();
   }
 
   _handleContextRestored() {
-    this._glLost = false;
-    if (this._gl && !this._gl.isContextLost()) {
-      try {
-        this._setupGlResources(this._gl);
-        if (this._fallbackCanvas) this._fallbackCanvas.style.display = "none";
-        if (this._ready) this._renderFrame();
-      } catch {
-        this._glReady = false;
-        this._ensureFallback2D();
+    try {
+      const gl = this.canvas.getContext("webgl");
+      if (gl) {
+        this.gl = gl;
+        this._use2D = false;
+        this._setupGlResources(gl);
+        if (this._ready) this._uploadAllStaticTextures();
       }
+    } catch (_) {
+      this._ensureFallback2D();
     }
   }
 
@@ -559,23 +542,73 @@ export class AvatarController {
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      throw new Error(gl.getShaderInfoLog(sh) || "Shader compile failed");
+      throw new Error("Shader compile error: " + gl.getShaderInfoLog(sh));
     }
     return sh;
   }
 
   _assetUrl(rel) {
-    return `${this.assetBase.replace(/\/$/, "")}/${rel}?v=${ASSET_VERSION}`;
+    const base = this._assetBase.replace(/\/+$/, "");
+    return `${base}/${rel}?v=${ASSET_VERSION}`;
   }
 
   _loadImg(relPath) {
     return new Promise((resolve, reject) => {
       const img = new Image();
-      img.decoding = "async";
+      img.crossOrigin = "anonymous";
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error("Failed to load " + relPath));
+      img.onerror = (err) => reject(new Error(`Failed to load ${relPath}: ${err}`));
       img.src = this._assetUrl(relPath);
     });
+  }
+
+  _initIdleVideo(relPath) {
+    if (typeof document === "undefined" || !relPath) return;
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.defaultMuted = true;
+    vid.loop = true;
+    vid.autoplay = true;
+    vid.playsInline = true;
+    vid.setAttribute("muted", "");
+    vid.setAttribute("playsinline", "");
+    vid.setAttribute("webkit-playsinline", "");
+    vid.preload = "auto";
+    vid.crossOrigin = "anonymous";
+    vid.src = this._assetUrl(relPath);
+
+    const onFrame = (_now, meta) => {
+      if (this._disposed) return;
+      if (meta && typeof meta.mediaTime === "number") {
+        this._videoMediaTime = meta.mediaTime;
+      } else if (vid) {
+        this._videoMediaTime = vid.currentTime || 0;
+      }
+      this._videoReady = vid.readyState >= 2 && vid.videoWidth > 0;
+      this._videoFrameDirty = true;
+      if (typeof vid.requestVideoFrameCallback === "function") {
+        this._rvfcHandle = vid.requestVideoFrameCallback(onFrame);
+      }
+    };
+
+    vid.addEventListener("loadeddata", () => {
+      this._videoReady = vid.videoWidth > 0;
+      this._videoFrameDirty = true;
+      vid.play().catch(() => {});
+      if (typeof vid.requestVideoFrameCallback === "function" && this._rvfcHandle === null) {
+        this._rvfcHandle = vid.requestVideoFrameCallback(onFrame);
+      }
+    });
+    vid.addEventListener("canplay", () => {
+      vid.play().catch(() => {});
+    });
+    vid.addEventListener("error", () => {
+      this._videoReady = false;
+    });
+
+    this._videoEl = vid;
+    vid.load();
+    vid.play().catch(() => {});
   }
 
   async load(modelOrBaseUrl, _expressionsUrl, onProgress) {
@@ -583,142 +616,165 @@ export class AvatarController {
   }
 
   getAvailableVisemes() {
-    return Object.keys(VISEME_OFFSETS);
+    return [...VISEME_LIST];
   }
 
   async loadModel(assetBase, onProgress) {
-    if (assetBase) this.assetBase = assetBase;
-    if (this._loadPromise) return this._loadPromise;
+    this._assetBase = assetBase || "./assets/jess_v9";
+    if (onProgress) onProgress(0.05);
 
-    const report = (p) => {
-      if (typeof onProgress === "function") {
-        try { onProgress(clamp(p, 0, 1)); } catch {}
-      }
-    };
+    const res = await fetch(this._assetUrl("manifest.json"));
+    if (!res.ok) throw new Error(`Failed to fetch manifest.json (${res.status})`);
+    this.manifest = await res.json();
+    if (onProgress) onProgress(0.15);
 
-    this._loadPromise = (async () => {
-      report(0.08);
-      const resp = await fetch(this._assetUrl("manifest.json"));
-      if (!resp.ok) throw new Error(`Failed to load Jess manifest (${resp.status})`);
-      this.manifest = await resp.json();
-      report(0.20);
+    // Start loading living video in parallel (non-blocking — neutral.webp renders immediately!)
+    if (this.manifest.idleVideo) {
+      this._initIdleVideo(this.manifest.idleVideo);
+    }
 
-      const ma = this.manifest.mouthAtlases;
-      const [neutral, depth, torso, uTex, mNeu, mWarm, mSer, mIro] = await Promise.all([
-        this._loadImg(this.manifest.neutral),
-        this._loadImg(this.manifest.depth).catch(() => null),
-        this._loadImg(this.manifest.torsoExt).catch(() => null),
-        this._loadImg(this.manifest.upperAtlas.file),
-        this._loadImg(ma.neutral.file),
-        this._loadImg(ma.warm.file),
-        this._loadImg(ma.serious.file),
-        this._loadImg(ma.irony.file),
-      ]);
+    const keys = [
+      ["neutral",   this.manifest.neutral],
+      ["torsoExt",  this.manifest.torsoExt],
+      ["upperTex",  this.manifest.upperAtlas.file],
+      ["upperFlow", this.manifest.upperAtlas.flowFile],
+      ["lowerTex",  this.manifest.lowerAtlas.file],
+      ["lowerFlow", this.manifest.lowerAtlas.flowFile],
+    ];
+    let done = 0;
+    const loaded = await Promise.all(
+      keys.map(async ([k, rel]) => {
+        const im = await this._loadImg(rel);
+        done += 1;
+        if (onProgress) onProgress(0.15 + 0.80 * (done / keys.length));
+        return [k, im];
+      })
+    );
+    for (const [k, im] of loaded) this._images[k] = im;
 
-      this._baseCanvas.width = this.manifest.width || 768;
-      this._baseCanvas.height = (this.manifest.height || 1024) + 320;
-      this._baseCtx.drawImage(neutral, 0, 0, 768, 1024);
-      if (torso) this._baseCtx.drawImage(torso, 0, 1024, 768, 320);
-
-      this._depthImg = depth;
-      this._upperTexImg = uTex;
-      this._mouthImgs = { neutral: mNeu, warm: mWarm, serious: mSer, irony: mIro };
-
-      this._ready = true;
-      this._texturesUploaded = false;
+    if (this.gl && !this._use2D) {
       this._uploadAllStaticTextures();
-      this._renderFrame();
-      report(1.0);
-      return this;
-    })();
+    }
 
-    return this._loadPromise;
+    this._ready = true;
+    if (onProgress) onProgress(1.0);
+    this._renderFrame();
+    return this.manifest;
+  }
+
+  _createTex(gl, src, unit, isFlow = false) {
+    const t = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+    return t;
   }
 
   _uploadAllStaticTextures() {
-    if (!this._glReady || this._texturesUploaded || !this._ready) return;
-    const gl = this._gl;
-    const upload = (unit, tex, img) => {
-      if (!img) return;
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    };
-    upload(0, this._textures.base, this._baseCanvas);
-    upload(1, this._textures.depth, this._depthImg);
-    upload(2, this._textures.upperTex, this._upperTexImg);
-    upload(3, this._textures.mouth_neutral, this._mouthImgs.neutral);
-    upload(4, this._textures.mouth_warm, this._mouthImgs.warm);
-    upload(3, this._textures.mouth_serious, this._mouthImgs.serious);
-    upload(4, this._textures.mouth_irony, this._mouthImgs.irony);
-    this._texturesUploaded = true;
+    const gl = this.gl;
+    if (!gl || !this._images.neutral) return;
+    gl.useProgram(this._prog);
+    this._tex.base      = this._createTex(gl, this._images.neutral,   0);
+    this._tex.torso     = this._createTex(gl, this._images.torsoExt,  1);
+    this._tex.upperTex  = this._createTex(gl, this._images.upperTex,  2);
+    this._tex.upperFlow = this._createTex(gl, this._images.upperFlow, 3, true);
+    this._tex.lowerTex  = this._createTex(gl, this._images.lowerTex,  4);
+    this._tex.lowerFlow = this._createTex(gl, this._images.lowerFlow, 5, true);
+    gl.uniform1i(this._u.u_baseTex,   0);
+    gl.uniform1i(this._u.u_torsoTex,  1);
+    gl.uniform1i(this._u.u_upperTex,  2);
+    gl.uniform1i(this._u.u_upperFlow, 3);
+    gl.uniform1i(this._u.u_lowerTex,  4);
+    gl.uniform1i(this._u.u_lowerFlow, 5);
   }
 
   resize(width, height) {
+    if (!this.canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.round((width || this.canvas.clientWidth || 390) * dpr));
-    const h = Math.max(1, Math.round((height || this.canvas.clientHeight || 844) * dpr));
+    const w = Math.max(1, Math.round(width * dpr));
+    const h = Math.max(1, Math.round(height * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
-      if (this._glReady) this._gl.viewport(0, 0, w, h);
-      if (this._ready) this._renderFrame();
     }
+    if (this.gl) this.gl.viewport(0, 0, w, h);
+    if (this._ready) this._renderFrame();
   }
 
   startLiveLoop() {
-    if (this._rafId != null) return;
+    if (this._rafId !== null) return;
     this._lastTs = performance.now();
-    this._fpsLastTs = this._lastTs;
-    this._fpsFrames = 0;
     const tick = (now) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - this._lastTs) / 1000));
+      if (this._disposed) return;
+      const dt = clamp((now - this._lastTs) / 1000, 0.001, 0.06);
       this._lastTs = now;
-      this._fpsFrames++;
-      if (now - this._fpsLastTs >= 500) {
-        this._fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastTs));
+      this._fpsFrames += 1;
+      this._fpsAccum += dt;
+      if (this._fpsAccum >= 0.5) {
+        this._fps = Math.round(this._fpsFrames / this._fpsAccum);
         this._fpsFrames = 0;
-        this._fpsLastTs = now;
+        this._fpsAccum = 0;
       }
-      this._step(dt);
-      if (this._ready) this._renderFrame();
+      if (this._ready) {
+        this._step(dt);
+        this._renderFrame();
+      }
       this._rafId = requestAnimationFrame(tick);
     };
     this._rafId = requestAnimationFrame(tick);
   }
 
   stopLiveLoop() {
-    if (this._rafId != null) { cancelAnimationFrame(this._rafId); this._rafId = null; }
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
   }
 
   dispose() {
+    this._disposed = true;
     this.stopLiveLoop();
-    this.canvas.removeEventListener("webglcontextlost", this._onContextLost);
-    this.canvas.removeEventListener("webglcontextrestored", this._onContextRestored);
+    if (this._videoEl) {
+      try { this._videoEl.pause(); this._videoEl.src = ""; } catch (_) {}
+      this._videoEl = null;
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerdown", this._onUserGesture);
+      window.removeEventListener("touchstart", this._onUserGesture);
+      window.removeEventListener("click", this._onUserGesture);
+    }
   }
 
   getAvailableEmotions() { return Object.keys(EMOTION_MAP); }
 
-  _setUpperTarget(tileName, speed = 2.1) {
-    if (!tileName || tileName === this._uTo) return;
-    this._uFrom = this._uT > 0.5 ? this._uTo : this._uFrom;
-    this._uTo = tileName;
-    this._uT = 0.0;
-    this._uSpeed = clamp(speed, 1.4, 8.0);
+  _upperIdx(name) {
+    return this.manifest?.upperMap?.[name] ?? 0;
   }
 
-  _setFamilyTarget(fam, restFam, restTile, speed = 2.1) {
-    if (fam && fam !== this._famTo) {
-      this._famFrom = this._famT > 0.5 ? this._famTo : this._famFrom;
-      this._famTo = fam;
-      this._famT = 0.0;
-      this._famSpeed = clamp(speed, 1.4, 8.0);
-    }
-    if (restFam && (restFam !== this._restTo.fam || restTile !== this._restTo.tile)) {
-      this._restFrom = this._restT > 0.5 ? { ...this._restTo } : this._restFrom;
-      this._restTo = { fam: restFam, tile: restTile };
-      this._restT = 0.0;
-    }
+  _lowerIdx(name) {
+    return this.manifest?.lowerMap?.[name] ?? 0;
+  }
+
+  _setUpperTarget(tileName, speed = 2.6) {
+    const idx = this._upperIdx(tileName);
+    if (idx === this._uTo) return;
+    this._uFrom = this._uT >= 0.5 ? this._uTo : this._uFrom;
+    this._uTo = idx;
+    this._uT = 0.0;
+    this._uSpeed = clamp(speed, 1.2, 8.0);
+  }
+
+  _setRestTarget(tileName, speed = 2.6) {
+    const idx = this._lowerIdx(tileName);
+    if (idx === this._restTo) return;
+    this._restFrom = this._restT >= 0.5 ? this._restTo : this._restFrom;
+    this._restTo = idx;
+    this._restT = 0.0;
+    this._restSpeed = clamp(speed, 1.2, 8.0);
   }
 
   setDialogueState(state) {
@@ -726,36 +782,22 @@ export class AvatarController {
     this._dialogueState = state || "idle";
     if (this.director) this.director.setDialogueState(this._dialogueState);
 
-    if (this._dialogueState === "listening" || this._dialogueState === "idle") {
-      this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
-      this.setViseme("rest", 1.0);
-      this._speechEnergy = 0;
-      this._upperAction = null;
-      if (prev === "speaking" && (this._curEmotion === "warm" || this._curEmotion === "happy")) {
-        this._curEmotion = "warm";
-        this._targetEmotion = "warm";
-        this._setUpperTarget("warm", 2.2);
-        this._setFamilyTarget("warm", "warm", 0, 2.2);
-        this._listeningResetTimer = 0.70;
-      } else {
-        this._curEmotion = "calm";
-        this._targetEmotion = "calm";
-        this._setUpperTarget("neutral", 2.2);
-        this._setFamilyTarget("neutral", "neutral", 0, 2.2);
-        this._listeningResetTimer = 0;
-      }
+    if (this._dialogueState === "speaking") {
+      this._listeningResetTimer = 0;
+      if (this._videoEl && this._videoEl.paused) this._videoEl.play().catch(() => {});
     } else if (this._dialogueState === "thinking") {
-      this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
-      this.setViseme("rest", 1.0);
-      this._speechEnergy = 0;
       this._listeningResetTimer = 0;
-      this._upperAction = null;
-      this._curEmotion = "thinking";
-      this._targetEmotion = "thinking";
-      this._setUpperTarget("thinking", 2.2);
-      this._setFamilyTarget("serious", "neutral", 39, 2.2);
-    } else if (this._dialogueState === "speaking") {
-      this._listeningResetTimer = 0;
+      this.setEmotion("thinking", 0.85, { transitionSpeed: 2.4 });
+    } else if (this._dialogueState === "listening" || this._dialogueState === "idle") {
+      this._speechActive = false;
+      this._visTarget = "rest";
+      this._stepTarget = 0.0;
+      if (prev === "speaking" || prev === "thinking") {
+        // Gently return to relaxed listening state after finishing speech
+        this._listeningResetTimer = 0.85;
+      } else {
+        this._listeningResetTimer = 0.25;
+      }
     }
   }
 
@@ -764,174 +806,178 @@ export class AvatarController {
 
   setVisemeTarget({ viseme = "rest", step = 0, active = false } = {}) {
     const v = VISEME_LIST.includes(viseme) ? viseme : "rest";
-    this._visTarget.viseme = v;
-    this._visTarget.step = clamp(Number(step) || 0, 0, 3);
-    this._visTarget.active = !!active && v !== "rest";
+    const s = clamp(Number(step) || 0, 0, 3.0);
+    this._speechActive = !!active;
+    if (v !== this._visTarget && s > 0.25) {
+      this._visPrev = this._visCur;
+      this._stepPrev = this._stepCur;
+      this._visBlend = 0.0;
+    }
+    this._visTarget = v;
+    this._stepTarget = s;
   }
 
   setMouthTarget({ open = 0, pbm = 0, fv = 0, active = false } = {}) {
-    if (pbm > 0.35) this.setVisemeTarget({ viseme: "PBM", step: 3, active: true });
-    else if (fv > 0.35) this.setVisemeTarget({ viseme: "FV", step: 2.5, active: true });
-    else if (active && open > 0.1) this.setVisemeTarget({ viseme: "A", step: clamp(open * 0.6, 0.5, 3), active: true });
-    else this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
+    this._speechActive = !!active;
+    if (pbm > 0.45) {
+      this.setVisemeTarget({ viseme: "PBM", step: pbm * 3.0, active });
+    } else if (fv > 0.45) {
+      this.setVisemeTarget({ viseme: "FV", step: fv * 3.0, active });
+    } else if (open > 0.06) {
+      this.setVisemeTarget({ viseme: "A", step: open * 3.0, active });
+    } else {
+      this.setVisemeTarget({ viseme: "rest", step: 0, active });
+    }
   }
 
   stopAllActions() {
     this._upperAction = null;
-    this._winkAction = null;
-    this._motionAction = null;
-    this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
-    this.setViseme("rest", 1.0);
+    this._lowerAction = null;
+    this._nodAnim = null;
+    this._speechActive = false;
+    this._visTarget = "rest";
+    this._stepTarget = 0.0;
     this._speechEnergy = 0;
-    this._curEmotion = "calm";
-    this._targetEmotion = "calm";
-    this._setUpperTarget("neutral", 3.0);
-    this._setFamilyTarget("neutral", "neutral", 0, 3.0);
-    this._headTarget = { yaw: 0, pitch: 0, roll: 0 };
-    if (this.director) {
-      this.director.gazeKey = null;
-      this.director.gazeWeight = 0;
-      this.director.setDialogueState("listening");
-    }
   }
 
   setIdleEnabled(enabled) { if (this.director) this.director.setIdleEnabled(enabled); }
 
   setEmotion(emotionName, intensity = 1.0, { transitionSpeed } = {}) {
-    const key = String(emotionName || "calm").toLowerCase();
-    const mapped = EMOTION_MAP[key] || EMOTION_MAP.calm;
+    const key = String(emotionName || "calm").toLowerCase().trim();
+    const spec = EMOTION_MAP[key] || EMOTION_MAP.calm;
+    const speed = transitionSpeed ? clamp(transitionSpeed * 0.45, 1.8, 5.0) : 2.6;
+
+    this._targetEmotion = spec.base;
+    this._curEmotion = spec.base;
+    this._curTint = spec.tint;
     this._listeningResetTimer = 0;
-    this._curEmotion = mapped.base;
-    this._targetEmotion = mapped.base;
-    const spd = transitionSpeed != null ? clamp(Number(transitionSpeed) * 0.32, 1.6, 3.4) : 2.1;
-    if (intensity < 0.25) {
-      this._setUpperTarget("neutral", spd);
-      this._setFamilyTarget("neutral", "neutral", 0, spd);
+
+    if (intensity <= 0.1 || spec.base === "calm") {
+      this._setUpperTarget("neutral", speed);
+      this._setRestTarget("rest", speed);
+      this._postureTgt.roll = 0.0;
+      this._postureTgt.zoom = 1.0;
     } else {
-      this._setUpperTarget(mapped.upper, spd);
-      this._setFamilyTarget(mapped.family, mapped.restFam, mapped.restTile, spd);
+      this._setUpperTarget(spec.upper, speed);
+      this._setRestTarget(spec.restLower, speed);
+      this._postureTgt.roll = spec.roll * clamp(intensity, 0.3, 1.2);
+      this._postureTgt.zoom = 1.0 + (spec.zoom - 1.0) * clamp(intensity, 0.3, 1.2);
     }
   }
 
   setEmotionWeights(weightsMap, { transitionSpeed } = {}) {
     if (!weightsMap || typeof weightsMap !== "object") return;
-    let bestKey = "calm", bestVal = 0;
-    for (const [k, v] of Object.entries(weightsMap)) {
-      if (v > bestVal) { bestVal = v; bestKey = k; }
+    let best = "calm";
+    let bestW = 0.08;
+    for (const [k, w] of Object.entries(weightsMap)) {
+      if (Number(w) > bestW) { bestW = Number(w); best = k; }
     }
-    this.setEmotion(bestKey, bestVal || 1.0, { transitionSpeed });
+    this.setEmotion(best, bestW, { transitionSpeed });
   }
 
   setViseme(visemeName, weight = 1.0) {
-    for (const v of VISEME_LIST) this._targetVisemes[v] = 0;
-    const key = VISEME_LIST.includes(visemeName) ? visemeName : "rest";
-    this._targetVisemes[key] = clamp(weight, 0, 1);
+    const w = clamp(Number(weight) || 0, 0, 1);
+    this._curVisemes = { [visemeName]: w };
+    if (visemeName === "rest") {
+      this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
+    }
   }
 
   setVisemeWeights(weightsMap = {}) {
-    let any = false;
-    for (const v of VISEME_LIST) {
-      const val = clamp(Number(weightsMap[v] || 0), 0, 1);
-      this._targetVisemes[v] = val;
-      if (v !== "rest" && val > 0.02) any = true;
-    }
-    if (!any) this._targetVisemes.rest = 1;
+    this._curVisemes = { ...weightsMap };
   }
 
   setExtraShapes() {}
-
   setHeadTarget(rot = {}) {
-    if (rot.yaw != null) this._headTarget.yaw = clamp(rot.yaw, -0.30, 0.30);
-    if (rot.pitch != null) this._headTarget.pitch = clamp(rot.pitch, -0.30, 0.30);
-    if (rot.roll != null) this._headTarget.roll = clamp(rot.roll, -0.18, 0.18);
+    if (typeof rot.roll === "number") this._postureTgt.roll = clamp(rot.roll, -0.06, 0.06);
   }
-
   setGazeTarget({ yaw = 0, pitch = 0 } = {}) {
-    if (!this.director) return;
-    if (Math.abs(yaw) < 0.08 && Math.abs(pitch) < 0.08) {
-      this.director.gazeKey = null;
-      this.director.gazeWeight = 0;
-      return;
+    if (Math.abs(yaw) > 0.12) {
+      this.playAction(yaw < 0 ? "gaze.left" : "gaze.right", { duration: 0.65, strength: 0.72 });
+    } else if (pitch > 0.12) {
+      this.playAction("gaze.recall", { duration: 0.70, strength: 0.72 });
+    } else if (pitch < -0.12) {
+      this.playAction("gaze.down_soft", { duration: 0.70, strength: 0.72 });
     }
-    const key = pitch > 0.12 ? "gaze_up" : pitch < -0.12 ? "gaze_down" : yaw > 0.08 ? "gaze_right" : "gaze_left";
-    this.director.triggerGlance({ key, duration: 0.50 });
   }
-
-  glance({ yaw = 0.16, pitch = 0, duration = 0.45 } = {}) {
-    const key = pitch > 0.08 ? "gaze_up" : pitch < -0.08 ? "gaze_down" : yaw >= 0 ? "gaze_right" : "gaze_left";
-    if (this.director) this.director.triggerGlance({ key, duration });
+  glance({ yaw = 0.16, pitch = 0, duration = 0.55 } = {}) {
+    const act = Math.abs(yaw) >= Math.abs(pitch)
+      ? (yaw < 0 ? "gaze.left" : "gaze.right")
+      : (pitch >= 0 ? "gaze.recall" : "gaze.down_soft");
+    this.playAction(act, { duration, strength: 0.72 });
   }
-
   triggerBlink() { if (this.director) this.director.triggerBlink(); }
   nod({ strength = 0.75, duration = 0.52 } = {}) { this.playAction("head.nod", { strength, duration }); }
 
   playAction(actionId, options = {}) {
-    if (!actionId) return false;
-    const raw = String(actionId).trim();
-    const id = ACTION_ALIASES[raw] || raw;
-    const source = options.source || "cue";
-    if (source === "cue" && this.director) this.director.notifyCuePlayed();
+    if (!actionId) return;
+    const rawStr = typeof actionId === "string"
+      ? actionId
+      : (actionId?.id || actionId?.action || actionId?.actionId || "");
+    const raw = String(rawStr).trim();
+    if (!raw) return;
+    const resVal = resolveCompatibleAction
+      ? resolveCompatibleAction(raw, this._curEmotion)
+      : (ACTION_ALIASES?.[raw] || raw);
+    const resolved = typeof resVal === "string"
+      ? resVal
+      : (resVal?.actionId || resVal?.action || resVal?.id || ACTION_ALIASES?.[raw] || raw);
+    if (!resolved) return;
 
-    this._actionLog.push({ id, source, t: Number(this._clock.toFixed(2)) });
+    this._actionLog.push({ id: resolved, raw, at: performance.now(), source: options.source || "api" });
     if (this._actionLog.length > 40) this._actionLog.shift();
 
-    if (MOTION_ACTIONS.has(id)) {
-      const sideSign = options.side === "left" ? -1 : options.side === "right" ? 1 : (Math.random() < 0.5 ? 1 : -1);
-      this._motionAction = {
-        id,
-        t: 0,
-        duration: clamp(Number(options.duration) || 0.72, 0.35, 1.6),
-        strength: clamp(Number(options.strength ?? 0.70), 0.15, 1.0),
-        sideSign,
+    if (resolved === "head.nod" || resolved === "nod" || resolved === "gesture.emphasis" || resolved === "head.agree") {
+      this._nodAnim = {
+        elapsed: 0,
+        dur: clamp(options.duration || 0.52, 0.25, 1.0),
+        strength: clamp(options.strength || 0.75, 0.2, 1.0),
       };
-      return true;
+      return;
     }
 
-    const mapped = FACIAL_ACTION_MAP[id];
-    if (!mapped) return false;
-    const compat = resolveCompatibleAction(id, this._curEmotion, 1.0);
-    if (!compat) return false;
-
-    if (mapped.slot === "blink") { this.triggerBlink(); return true; }
-    if (mapped.slot === "wink") { this._winkAction = { t: 0, dur: mapped.dur }; return true; }
-    if (mapped.slot === "gaze") {
-      if (!mapped.tile) {
-        if (this.director) { this.director.gazeKey = null; this.director.gazeWeight = 0; }
-      } else {
-        this.director?.triggerGlance({ key: mapped.tile, duration: mapped.dur });
-      }
-      return true;
-    }
-    if (mapped.slot === "upper") {
+    if (UPPER_ACTIONS[resolved]) {
+      const spec = UPPER_ACTIONS[resolved];
       this._upperAction = {
-        tile: mapped.tile,
-        t: 0,
-        dur: clamp(Number(options.duration) || mapped.dur, 0.4, 2.0),
-        strength: clamp(Number(options.strength ?? mapped.strength), 0.25, 1.0),
+        tileIdx: this._upperIdx(spec.tile),
+        elapsed: 0,
+        dur: options.duration || spec.dur,
+        strength: clamp(options.strength || spec.strength, 0.2, 1.0),
       };
-      return true;
+      return;
     }
-    return false;
+
+    if (LOWER_ACTIONS[resolved]) {
+      const spec = LOWER_ACTIONS[resolved];
+      this._lowerAction = {
+        tileIdx: this._lowerIdx(spec.tile),
+        elapsed: 0,
+        dur: options.duration || spec.dur,
+        strength: clamp(options.strength || spec.strength, 0.2, 1.0),
+      };
+      return;
+    }
+
+    if (this.director && MOTION_ACTIONS?.[resolved]) {
+      this.director.playMotionAction?.(resolved, options);
+    }
   }
 
   setMouthFromAudioLevel(level) {
-    const lvl = clamp(Number(level) || 0, 0, 1);
-    this._speechEnergy = lvl;
-    if (lvl < 0.04) {
-      this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
-      this.setViseme("rest", 1.0);
+    const lv = clamp(Number(level) || 0, 0, 1);
+    this._speechEnergy = lv;
+    if (lv > 0.04) {
+      this.setVisemeTarget({ viseme: "A", step: Math.pow(lv, 0.72) * 3.0, active: true });
     } else {
-      this.setVisemeTarget({ viseme: lvl > 0.5 ? "A" : "E", step: lvl * 3.0, active: true });
-      this.setViseme(lvl > 0.5 ? "A" : "E", Math.min(1, lvl * 1.2));
+      this.setVisemeTarget({ viseme: "rest", step: 0, active: false });
     }
   }
 
   attachAudioElement(audioEl) { this._audioEl = audioEl; }
 
   composeShapes({ visemeWeights = {}, emotionWeights = {} } = {}) {
-    this.setVisemeWeights(visemeWeights);
     if (Object.keys(emotionWeights).length) this.setEmotionWeights(emotionWeights);
-    return {};
+    if (Object.keys(visemeWeights).length) this.setVisemeWeights(visemeWeights);
   }
 
   applyFrame({ head, eyes } = {}) {
@@ -945,27 +991,28 @@ export class AvatarController {
 
   getDebugState() {
     const v = this._curVisemes;
-    const isPbm = this._visCur === "PBM" && this._stepCur > 0.8;
+    const isPbm = this._visCur === "PBM" && (this._stepCur > 0.35 || this._stepTarget > 0.5);
     const jawOpen = isPbm ? 0.02 : clamp(this._stepCur / 3.0, 0, 1);
-    const pbmPress = clamp(Math.max(isPbm ? this._stepCur / 3.0 : 0, (v.PBM || 0) * 0.92), 0, 1);
+    const pbmPress = clamp(Math.max(isPbm ? Math.max(this._stepCur, this._stepTarget) / 3.0 : 0, (v.PBM || 0) * 0.92), 0, 1);
     return {
       ready: this._ready,
-      engine: "jess-v5-multistep-real-frames",
+      engine: "jess-v9-living-video-optflow",
+      videoActive: this._isVideoPlaying(),
       fps: this._fps,
-      loadedImages: this._ready ? 174 : 0,
-      loadedTiles: this._ready ? 174 : 0,
+      loadedImages: this._ready ? 54 : 0,
+      loadedTiles: this._ready ? 54 : 0,
       dialogueState: this._dialogueState,
       emotion: this._curEmotion,
       targetEmotion: this._targetEmotion,
       targetEmotions: { [this._targetEmotion]: this._targetEmotion === "calm" ? 0 : 1 },
-      upperState: { from: this._uFrom, to: this._uTo, t: Number(this._uT.toFixed(2)) },
-      mouthFamily: { from: this._famFrom, to: this._famTo, t: Number(this._famT.toFixed(2)) },
+      upperState: { from: this._uFrom, to: this._uTo, t: Number(this._uT.toFixed(2)), alpha: Number(this._uAlpha.toFixed(2)) },
       visemeState: {
         cur: this._visCur,
         step: Number(this._stepCur.toFixed(2)),
         prev: this._visPrev,
         blend: Number(this._visBlend.toFixed(2)),
         speechBlend: Number(this._speechBlend.toFixed(2)),
+        lowerAlpha: Number(this._lAlpha.toFixed(2)),
       },
       lastActionId: this._actionLog.length ? this._actionLog[this._actionLog.length - 1].id : null,
       appliedShapes: {
@@ -979,267 +1026,265 @@ export class AvatarController {
     };
   }
 
+  _isVideoPlaying() {
+    return !!(this._videoEl && this._videoReady && !this._videoEl.paused && this._videoEl.readyState >= 2);
+  }
+
+  _sampleVideoTrack() {
+    const trk = this.manifest?.idleTrack;
+    if (!trk || !trk.tracks || !trk.tracks.length || !this._isVideoPlaying()) {
+      return { dx: 0, dy: 0, sc: 1, ang: 0, blink: 0 };
+    }
+    const fps = trk.fps || 24;
+    const n = trk.tracks.length;
+    const t = typeof this._videoEl.requestVideoFrameCallback === "function"
+      ? this._videoMediaTime
+      : (this._videoEl.currentTime || 0);
+    const f = ((t * fps) % n + n) % n;
+    const i0 = Math.floor(f) % n;
+    const i1 = (i0 + 1) % n;
+    const frac = f - Math.floor(f);
+    const a = trk.tracks[i0];
+    const b = trk.tracks[i1];
+    const bl0 = trk.blinks ? (trk.blinks[i0] || 0) : 0;
+    const bl1 = trk.blinks ? (trk.blinks[i1] || 0) : 0;
+    return {
+      dx: lerp(a[0], b[0], frac),
+      dy: lerp(a[1], b[1], frac),
+      sc: lerp(a[2], b[2], frac),
+      ang: lerp(a[3], b[3], frac),
+      blink: lerp(bl0, bl1, frac),
+    };
+  }
+
+  _evalEnvelope(act) {
+    if (!act) return 0;
+    const p = clamp(act.elapsed / Math.max(0.05, act.dur), 0, 1);
+    const rise = smoothstep(0.0, 0.22, p);
+    const fall = 1.0 - smoothstep(0.68, 1.0, p);
+    return rise * fall * act.strength;
+  }
+
+  _resolveVisemePair(visName, stepVal) {
+    const v = VISEME_LIST.includes(visName) ? visName : "rest";
+    const s = clamp(stepVal, 0, 3.0);
+    const restIdx = this._lowerIdx("rest");
+    if (v === "rest" || s <= 0.04) {
+      return [restIdx, restIdx, 0.0];
+    }
+
+    // Emotion-tinted full vowel tiles
+    let fullKey = v;
+    if (this._curTint === "warm" && (v === "A" || v === "O" || v === "E" || v === "IY")) {
+      fullKey = `${v}_warm`;
+    } else if (this._curTint === "irony" && (v === "A" || v === "E")) {
+      fullKey = `${v}_irony`;
+    } else if (this._curTint === "serious" && (v === "A" || v === "O")) {
+      fullKey = `${v}_serious`;
+    }
+    const fullIdx = this._lowerIdx(fullKey);
+    const midKey = (v === "A" || v === "O" || v === "U" || v === "E" || v === "IY") ? `${v}_mid` : null;
+
+    if (midKey && this.manifest?.lowerMap?.[midKey] !== undefined) {
+      const midIdx = this._lowerIdx(midKey);
+      if (s <= 1.45) {
+        return [restIdx, midIdx, clamp(s / 1.45, 0, 1)];
+      }
+      return [midIdx, fullIdx, clamp((s - 1.45) / 1.55, 0, 1)];
+    }
+    return [restIdx, fullIdx, clamp(s / 2.6, 0, 1)];
+  }
+
   _step(dt) {
     this._clock += dt;
 
+    // Auto-return to relaxed listening state after speech ends
     if (this._listeningResetTimer > 0) {
       this._listeningResetTimer -= dt;
       if (this._listeningResetTimer <= 0 && (this._dialogueState === "listening" || this._dialogueState === "idle")) {
         this._curEmotion = "calm";
         this._targetEmotion = "calm";
+        this._curTint = "neutral";
         this._setUpperTarget("neutral", 2.0);
-        this._setFamilyTarget("neutral", "neutral", 0, 2.0);
+        this._setRestTarget("rest", 2.0);
+        this._postureTgt.roll = 0.0;
+        this._postureTgt.zoom = 1.0;
       }
     }
 
+    // Advance director (blinks + occasional subtle micro-glances)
+    if (this.director) {
+      this.director.update(dt, {
+        isSpeaking: this._dialogueState === "speaking",
+        hasMotionAction: this._nodAnim !== null,
+      });
+    }
+
+    // Emotion & rest morphs
     if (this._uT < 1.0) this._uT = Math.min(1.0, this._uT + this._uSpeed * dt);
-    if (this._famT < 1.0) this._famT = Math.min(1.0, this._famT + this._famSpeed * dt);
-    if (this._restT < 1.0) this._restT = Math.min(1.0, this._restT + this._famSpeed * dt);
+    if (this._restT < 1.0) this._restT = Math.min(1.0, this._restT + this._restSpeed * dt);
 
+    // Actions
     if (this._upperAction) {
-      this._upperAction.t += dt;
-      if (this._upperAction.t >= this._upperAction.dur) this._upperAction = null;
+      this._upperAction.elapsed += dt;
+      if (this._upperAction.elapsed >= this._upperAction.dur) this._upperAction = null;
     }
-    if (this._winkAction) {
-      this._winkAction.t += dt;
-      if (this._winkAction.t >= this._winkAction.dur) this._winkAction = null;
+    if (this._lowerAction) {
+      this._lowerAction.elapsed += dt;
+      if (this._lowerAction.elapsed >= this._lowerAction.dur) this._lowerAction = null;
     }
 
-    // Smooth yet crisp multi-step viseme playback (~95ms crossfade between different visemes, NO 2-3 frame snaps!)
-    const tgtVis = this._visTarget.viseme;
-    const tgtStep = this._visTarget.active ? this._visTarget.step : 0;
-
-    if (tgtVis !== "rest" && tgtVis !== this._visCur) {
-      this._visPrev = this._visCur;
-      this._stepPrev = this._stepCur;
-      this._visCur = tgtVis;
-      this._visBlend = 0.0;
+    // Speech viseme smoothing (fast attack, smooth natural release)
+    const isStop = this._visTarget === "PBM" || this._visTarget === "FV";
+    const stepRate = this._stepTarget > this._stepCur ? (isStop ? 38.0 : 26.0) : 16.0;
+    this._stepCur = lerp(this._stepCur, this._stepTarget, 1.0 - Math.exp(-stepRate * dt));
+    if (this._visCur !== this._visTarget) {
+      this._visCur = this._visTarget;
     }
     if (this._visBlend < 1.0) {
-      this._visBlend = Math.min(1.0, this._visBlend + 10.5 * dt);
+      this._visBlend = Math.min(1.0, this._visBlend + 13.5 * dt); // ~74ms fluid optical-flow transition
     }
 
-    const isClosingToRest = !this._visTarget.active;
-    const stepRate = isClosingToRest ? 9.0 : (tgtStep > this._stepCur ? 22.0 : 15.0);
-    this._stepCur += (tgtStep - this._stepCur) * (1 - Math.exp(-stepRate * dt));
-    if (isClosingToRest && this._stepCur < 0.04) {
-      this._stepCur = 0;
-      this._visCur = "rest";
+    const wantSpeak = (this._speechActive || this._stepCur > 0.10) ? 1.0 : 0.0;
+    const sbRate = wantSpeak > this._speechBlend ? 18.0 : 10.5;
+    this._speechBlend = lerp(this._speechBlend, wantSpeak, 1.0 - Math.exp(-sbRate * dt));
+
+    // Subtle speech-coupled brow lift on vocal emphasis
+    const wantBrow = (this._dialogueState === "speaking" && this._curEmotion !== "thinking" && this._curEmotion !== "empathy")
+      ? clamp((this._speechEnergy - 0.28) * 0.55, 0, 0.28)
+      : 0.0;
+    this._speechBrowW = lerp(this._speechBrowW, wantBrow, 1.0 - Math.exp(-8.0 * dt));
+
+    // Compute overlay alphas: fade to 0.0 in calm idle so 100% pure untouched living video shows!
+    const upperNeeded = (this._uTo !== 0 || (this._uFrom !== 0 && this._uT < 0.99) ||
+      this._upperAction !== null || this._speechBrowW > 0.02 ||
+      (this.director?.gazeKey != null)) ? 1.0 : 0.0;
+    const uAlphaRate = upperNeeded > this._uAlpha ? 8.0 : 3.5;
+    this._uAlpha = lerp(this._uAlpha, upperNeeded, 1.0 - Math.exp(-uAlphaRate * dt));
+
+    const lowerNeeded = (this._speechBlend > 0.015 || this._restTo !== 0 ||
+      (this._restFrom !== 0 && this._restT < 0.99) || this._lowerAction !== null) ? 1.0 : 0.0;
+    const lAlphaRate = lowerNeeded > this._lAlpha ? 14.0 : 4.5;
+    this._lAlpha = lerp(this._lAlpha, lowerNeeded, 1.0 - Math.exp(-lAlphaRate * dt));
+
+    // Subtle nod animation (speech emphasis)
+    let nodY = 0.0;
+    if (this._nodAnim) {
+      this._nodAnim.elapsed += dt;
+      const p = this._nodAnim.elapsed / this._nodAnim.dur;
+      if (p >= 1.0) {
+        this._nodAnim = null;
+      } else {
+        nodY = Math.sin(p * Math.PI) * 5.5 * this._nodAnim.strength;
+      }
     }
 
-    const speechActive = this._visTarget.active || this._stepCur > 0.08;
-    const sbTarget = speechActive ? 1.0 : 0.0;
-    const sbRate = speechActive ? 16.0 : 5.0;
-    this._speechBlend += (sbTarget - this._speechBlend) * (1 - Math.exp(-sbRate * dt));
+    const posRate = 4.2;
+    this._postureCur.zoom = lerp(this._postureCur.zoom, this._postureTgt.zoom, 1.0 - Math.exp(-posRate * dt));
+    this._postureCur.roll = lerp(this._postureCur.roll, this._postureTgt.roll, 1.0 - Math.exp(-posRate * dt));
+    this._postureCur.nodY = lerp(this._postureCur.nodY, nodY, 1.0 - Math.exp(-12.0 * dt));
 
-    const vAlpha = 1 - Math.exp(-24.0 * dt);
-    for (const v of VISEME_LIST) {
-      this._curVisemes[v] += (this._targetVisemes[v] - this._curVisemes[v]) * vAlpha;
-    }
-
-    const isSpeaking = this._dialogueState === "speaking" || speechActive;
-    this._speechEnergySmooth += (this._speechEnergy - this._speechEnergySmooth) * (1 - Math.exp(-10.0 * dt));
-    this._speechEnergySlow += (this._speechEnergy - this._speechEnergySlow) * (1 - Math.exp(-2.8 * dt));
-
-    if (this.director) {
-      const suggested = this.director.update(dt, {
-        isSpeaking,
-        hasMotionAction: !!this._motionAction,
-        suppressBlink: !!this._winkAction,
-      });
-      if (suggested) this.playAction(suggested.id, suggested.options);
-    }
-
-    let mYaw = 0, mPitch = 0, mRoll = 0, mZoom = 0, mShiftX = 0, mShL = 0, mShR = 0;
-    if (this._motionAction) {
-      const ma = this._motionAction;
-      ma.t += dt;
-      const u = clamp(ma.t / ma.duration, 0, 1);
-      const m = evalMotionAction(ma.id, u, ma.sideSign);
-      const st = ma.strength;
-      mYaw += m.yaw * st;
-      mPitch += m.pitch * st;
-      mRoll += m.roll * st;
-      mZoom += m.zoom * st;
-      mShiftX += m.shiftX * st;
-      mShL += m.shoulderL * st;
-      mShR += m.shoulderR * st;
-      if (u >= 1) this._motionAction = null;
-    }
-
-    // Emphasis-driven nods ONLY (zero continuous sine-wave bobbing!)
-    const emphasis = isSpeaking ? clamp((this._speechEnergySmooth - this._speechEnergySlow) * 2.8, 0, 1) : 0;
-    const emphasisPitch = isSpeaking ? -(emphasis * 0.038 + this._speechEnergySmooth * 0.008) : 0;
-    const thinkTilt = this._dialogueState === "thinking" ? 0.018 : 0;
-
-    const omegaH = 8.4;
-    const omegaB = 6.8;
-    [this._headCur.yaw, this._headVel.yaw] = springStep(
-      this._headCur.yaw, this._headVel.yaw, this._headTarget.yaw + mYaw, omegaH, dt
-    );
-    [this._headCur.pitch, this._headVel.pitch] = springStep(
-      this._headCur.pitch, this._headVel.pitch, this._headTarget.pitch + mPitch + emphasisPitch, omegaH, dt
-    );
-    [this._headCur.roll, this._headVel.roll] = springStep(
-      this._headCur.roll, this._headVel.roll, this._headTarget.roll + mRoll + thinkTilt, omegaH, dt
-    );
-
-    [this._bodyCur.zoom, this._bodyVel.zoom] = springStep(this._bodyCur.zoom, this._bodyVel.zoom, mZoom, omegaB, dt);
-    [this._bodyCur.shiftX, this._bodyVel.shiftX] = springStep(this._bodyCur.shiftX, this._bodyVel.shiftX, mShiftX, omegaB, dt);
-    [this._bodyCur.shoulderL, this._bodyVel.shoulderL] = springStep(this._bodyCur.shoulderL, this._bodyVel.shoulderL, mShL, omegaB, dt);
-    [this._bodyCur.shoulderR, this._bodyVel.shoulderR] = springStep(this._bodyCur.shoulderR, this._bodyVel.shoulderR, mShR, omegaB, dt);
-  }
-
-  _evalActionEnvelope(act) {
-    if (!act) return 0;
-    const u = clamp(act.t / Math.max(0.1, act.dur), 0, 1);
-    const env = u < 0.22 ? u / 0.22 : u > 0.72 ? (1 - u) / 0.28 : 1.0;
-    return smoothstep01(env) * act.strength;
-  }
-
-  _visemeToStepTiles(visName, stepVal) {
-    const vIdx = VISEME_TO_IDX[visName];
-    if (vIdx == null || vIdx < 0 || stepVal <= 0.001) return [0, 0, 0];
-    const s = clamp(stepVal, 0, 3);
-    const s0 = Math.floor(s);
-    const s1 = Math.min(3, s0 + 1);
-    const frac = s - s0;
-    const tileOf = (st) => (st <= 0 ? 0 : 1 + vIdx * 3 + (st - 1));
-    return [tileOf(s0), tileOf(s1), frac];
+    this._headCur.roll = this._postureCur.roll;
+    this._headCur.pitch = this._postureCur.nodY * 0.008;
+    this._headCur.yaw = 0;
   }
 
   _renderFrame() {
     if (!this._ready || !this.manifest) return;
-    const breath = 0.5 - 0.5 * Math.cos(this._clock * ((2 * Math.PI) / 4.4));
+    if (this._use2D || !this.gl) {
+      this._render2DFallback();
+      return;
+    }
 
-    if (this._glReady && !this._glLost && this._gl && !this._gl.isContextLost()) {
-      this._uploadAllStaticTextures();
-      const gl = this._gl;
-      const m = this.manifest;
-      const uMap = m.upperMap;
+    const gl = this.gl;
+    gl.useProgram(this._prog);
 
-      let uA = uMap[this._uFrom] ?? 0;
-      let uB = uMap[this._uTo] ?? 0;
-      let uT = smoothstep01(this._uT);
-
-      if (this._upperAction) {
-        const aW = this._evalActionEnvelope(this._upperAction);
-        if (aW > 0.01) {
-          uA = uB;
-          uB = uMap[this._upperAction.tile] ?? uB;
-          uT = aW;
-        }
-      }
-
-      let ovIdx = 0, ovWeight = 0, blinkPos = 0;
-      if (this._winkAction) {
-        const u = clamp(this._winkAction.t / Math.max(0.1, this._winkAction.dur), 0, 1);
-        const env = u < 0.25 ? u / 0.25 : u > 0.70 ? (1 - u) / 0.30 : 1.0;
-        ovIdx = uMap.wink ?? 13;
-        ovWeight = smoothstep01(env);
-      } else {
-        const holdEyeContact =
-          this._curEmotion === "empathy" ||
-          this._curEmotion === "irony" ||
-          this._curEmotion === "thinking" ||
-          this._curEmotion === "surprise";
-        if (!holdEyeContact && this.director?.gazeKey && (this.director.gazeWeight || 0) > 0.01) {
-          ovIdx = uMap[this.director.gazeKey] ?? 0;
-          ovWeight = smoothstep01(this.director.gazeWeight);
-        }
-        if ((this.director?.blinkPhase || 0) > 0.005) {
-          blinkPos = clamp(this.director.blinkPhase, 0, 1);
-        }
-      }
-
-      gl.useProgram(this._glProg);
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      const bind = (unit, tex) => {
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-      };
-      bind(0, this._textures.base);
-      bind(1, this._textures.depth);
-      bind(2, this._textures.upperTex);
-
-      const isSpeakingNow = this._speechBlend > 0.5;
-      const famA = isSpeakingNow ? this._famFrom : this._restFrom.fam;
-      const famB = isSpeakingNow ? this._famTo : this._restTo.fam;
-      bind(3, this._textures[`mouth_${famA}`] || this._textures.mouth_neutral);
-      bind(4, this._textures[`mouth_${famB}`] || this._textures.mouth_neutral);
-
-      const [cLo, cHi, cFrac] = this._visemeToStepTiles(this._visCur, this._stepCur);
-      const [pLo, pHi, pFrac] = this._visemeToStepTiles(this._visPrev, this._stepPrev);
-
-      const W = 768, H = 1344;
-      const ub = m.upperBox;
-      const lb = m.lowerBox;
-      const mGrid = m.mouthAtlases.neutral;
-
-      gl.uniform2f(this._uLoc.canvasSize, this.canvas.width, this.canvas.height);
-      gl.uniform2f(this._uLoc.imgSize, W, H);
-      gl.uniform3f(this._uLoc.head, this._headCur.yaw, this._headCur.pitch, this._headCur.roll);
-      gl.uniform4f(this._uLoc.body, this._bodyCur.zoom, this._bodyCur.shiftX, this._bodyCur.shoulderL, this._bodyCur.shoulderR);
-      gl.uniform1f(this._uLoc.breath, breath);
-
-      gl.uniform4f(this._uLoc.uBoxUv, ub.x / W, ub.y / H, ub.w / W, ub.h / H);
-      gl.uniform2f(this._uLoc.uBoxPx, ub.w, ub.h);
-      gl.uniform2f(this._uLoc.uGrid, m.upperAtlas.cols, m.upperAtlas.rows);
-      gl.uniform4f(this._uLoc.uMorph, uA, uB, uT, ovIdx);
-      gl.uniform4f(this._uLoc.uOv2, ovWeight, blinkPos, uMap.blink_25 ?? 14, 0.0);
-
-      gl.uniform4f(this._uLoc.lBoxUv, lb.x / W, lb.y / H, lb.w / W, lb.h / H);
-      gl.uniform2f(this._uLoc.lBoxPx, lb.w, lb.h);
-      gl.uniform2f(this._uLoc.lGrid, mGrid.cols, mGrid.rows);
-      gl.uniform4f(this._uLoc.lCur, cLo, cHi, cFrac, this._visBlend);
-      gl.uniform4f(this._uLoc.lPrev, pLo, pHi, pFrac, this._famT);
-      gl.uniform4f(this._uLoc.lRest, this._restFrom.tile, this._restTo.tile, this._restT, this._speechBlend);
-
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    } else {
-      const ctx = this._ensureFallback2D();
-      if (!ctx) return;
-      const targetCanvas = this._fallbackCanvas || this.canvas;
-      if (targetCanvas.width !== this.canvas.width || targetCanvas.height !== this.canvas.height) {
-        targetCanvas.width = this.canvas.width;
-        targetCanvas.height = this.canvas.height;
-      }
-      const cw = targetCanvas.width, ch = targetCanvas.height;
-      ctx.fillStyle = "#cecdc7";
-      ctx.fillRect(0, 0, cw, ch);
-      const iw = this._baseCanvas.width, ih = this._baseCanvas.height;
-      const cAsp = cw / Math.max(1, ch), iAsp = iw / ih;
-      let dx, dy, dw, dh;
-      if (cAsp < 0.60) {
-        dw = cw / 0.96; dh = dw / iAsp; dx = (cw - dw) * 0.5; dy = Math.min(ch - dh, dh * 0.105);
-      } else if (cAsp < 0.90) {
-        dw = cw; dh = dw / iAsp; dx = 0; dy = Math.min(ch - dh, dh * 0.025);
-      } else {
-        dh = ch / 0.80; dw = dh * iAsp; dx = (cw - dw) * 0.5; dy = Math.min(ch - dh, dh * 0.045);
-      }
-      ctx.drawImage(this._baseCanvas, dx, dy, dw, dh);
-      const m = this.manifest;
-      const mImg = this._mouthImgs[this._speechBlend > 0.35 ? this._famTo : this._restTo.fam];
-      if (mImg && m?.lowerBox) {
-        const lb = m.lowerBox;
-        const lcols = m.mouthAtlases.neutral.cols;
-        let lIdx = this._restTo.tile;
-        if (this._speechBlend > 0.35) {
-          const [cLo, cHi, cFrac] = this._visemeToStepTiles(this._visCur, this._stepCur);
-          lIdx = cFrac > 0.5 ? cHi : cLo;
-        }
-        const sr = Math.floor(lIdx / lcols), sc = lIdx % lcols;
-        ctx.drawImage(mImg, sc * lb.w, sr * lb.h, lb.w, lb.h, dx + (lb.x / iw) * dw, dy + (lb.y / ih) * dh, (lb.w / iw) * dw, (lb.h / ih) * dh);
-      }
-      if (this._upperTexImg && m?.upperBox) {
-        const ub = m.upperBox;
-        const ucols = m.upperAtlas.cols;
-        const bp = this.director?.blinkPhase || 0;
-        let uIdx = m.upperMap[this._uTo] ?? 0;
-        if (bp > 0.15) uIdx = (m.upperMap.blink_25 ?? 14) + Math.min(3, Math.floor(bp * 3.99));
-        const sr = Math.floor(uIdx / ucols), sc = uIdx % ucols;
-        ctx.drawImage(this._upperTexImg, sc * ub.w, sr * ub.h, ub.w, ub.h, dx + (ub.x / iw) * dw, dy + (ub.y / ih) * dh, (ub.w / iw) * dw, (ub.h / ih) * dh);
+    // Upload current living video frame when available
+    if (this._isVideoPlaying()) {
+      const needUpload = this._videoFrameDirty || typeof this._videoEl.requestVideoFrameCallback !== "function";
+      if (needUpload) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this._tex.base);
+        try {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this._videoEl);
+        } catch (_) {}
+        this._videoFrameDirty = false;
       }
     }
+
+    const tr = this._sampleVideoTrack();
+    const refC = this.manifest.idleTrack?.refCenter || [384.0, 410.0];
+    const ub = this.manifest.upperBox;
+    const lb = this.manifest.lowerBox;
+    const ua = this.manifest.upperAtlas;
+    const la = this.manifest.lowerAtlas;
+
+    // Upper action or director micro-glance
+    let ovIdx = 0;
+    let ovW = 0.0;
+    if (this._upperAction) {
+      ovIdx = this._upperAction.tileIdx;
+      ovW = this._evalEnvelope(this._upperAction);
+    } else if (this.director?.gazeKey && this.director.gazeWeight > 0.02) {
+      ovIdx = this._upperIdx(this.director.gazeKey);
+      ovW = this.director.gazeWeight * 0.72;
+    }
+
+    // Lock overlay blinks to real video blinks so eyelids NEVER ghost!
+    const synBlink = this.director ? this.director.blinkPhase : 0.0;
+    const vidBlink = clamp((tr.blink - 0.12) / 0.55, 0.0, 1.0);
+    const blinkPos = Math.max(synBlink, vidBlink);
+
+    // Lower action override on rest mouth if active
+    let rA = this._restFrom;
+    let rB = this._restTo;
+    let rT = this._restT;
+    if (this._lowerAction) {
+      const lw = this._evalEnvelope(this._lowerAction);
+      if (lw > 0.02) {
+        rA = rB;
+        rB = this._lowerAction.tileIdx;
+        rT = lw;
+      }
+    }
+
+    const [c0, c1, cT] = this._resolveVisemePair(this._visCur, this._stepCur);
+    const [p0, p1, pT] = this._resolveVisemePair(this._visPrev, this._stepPrev);
+
+    gl.uniform2f(this._u.u_canvasSize, this.canvas.width, this.canvas.height);
+    gl.uniform2f(this._u.u_imgSize, 768.0, 1344.0);
+    gl.uniform1f(this._u.u_maxFlowPx, this.manifest.maxFlowPx || 24.0);
+    gl.uniform3f(this._u.u_posture, this._postureCur.zoom, this._postureCur.nodY, this._postureCur.roll);
+    gl.uniform4f(this._u.u_track, tr.dx, tr.dy, tr.sc, tr.ang);
+    gl.uniform2f(this._u.u_refCenter, refC[0], refC[1]);
+
+    gl.uniform4f(this._u.u_uBoxPx, ub.x, ub.y, ub.w, ub.h);
+    gl.uniform2f(this._u.u_uGrid, ua.cols, ua.rows);
+    gl.uniform4f(this._u.u_uMorph, this._uFrom, this._uTo, smoothstep(0, 1, this._uT), ovIdx);
+    gl.uniform4f(this._u.u_uState, ovW, this._speechBrowW, blinkPos, this._uAlpha);
+    gl.uniform1f(this._u.u_blink25Idx, this._upperIdx("blink_25"));
+
+    gl.uniform4f(this._u.u_lBoxPx, lb.x, lb.y, lb.w, lb.h);
+    gl.uniform2f(this._u.u_lGrid, la.cols, la.rows);
+    gl.uniform4f(this._u.u_lRest, rA, rB, smoothstep(0, 1, rT), this._speechBlend);
+    gl.uniform4f(this._u.u_lSpeakA, c0, c1, cT, this._visBlend);
+    gl.uniform4f(this._u.u_lSpeakB, p0, p1, pT, this._lAlpha);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  _render2DFallback() {
+    const ctx = this._ctx2d;
+    if (!ctx || !this._images.neutral) return;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    const src = this._isVideoPlaying() ? this._videoEl : this._images.neutral;
+    const sw = src.videoWidth || src.width || 768;
+    const sh = src.videoHeight || src.height || 1024;
+    const scale = Math.max(cw / sw, ch / sh);
+    const dw = sw * scale;
+    const dh = sh * scale;
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.drawImage(src, (cw - dw) * 0.5, (ch - dh) * 0.15, dw, dh);
   }
 }

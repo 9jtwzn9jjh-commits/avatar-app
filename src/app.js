@@ -1,12 +1,12 @@
-import { AvatarController } from "./avatar.js?v=20261227n";
-import { VisemePlayer } from "./visemes.js?v=20261227n";
+import { AvatarController } from "./avatar.js?v=20261228a";
+import { VisemePlayer } from "./visemes.js?v=20261228a";
 import {
   StreamingSentenceEmitter,
   buildSystemPrompt,
   parseEmotionReply,
   stripStreamingEmotionTags,
-} from "./expressions.js?v=20261227n";
-import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261227n";
+} from "./expressions.js?v=20261228a";
+import { HandsFreeCallMic, SpeechManager } from "./speech.js?v=20261228a";
 import {
   OPENAI_FEMALE_VOICES,
   PROVIDERS,
@@ -20,10 +20,10 @@ import {
   sendChatCompletion,
   testConnection,
   transcribeAudio,
-} from "./llm.js?v=20261227n";
+} from "./llm.js?v=20261228a";
 
 // Keep 3D head asset paths centralized so swapping the head GLB is a one-line change
-export const AVATAR_MODEL_URL = "./assets/jess_v4";
+export const AVATAR_MODEL_URL = "./assets/jess_v9";
 export const AVATAR_EXPRESSIONS_URL = "./assets/jess_v4/manifest.json";
 
 const CALL_GREETING_RAW = "[emotion:smile][action:smile.genuine] Привет! Я на связи, слушаю тебя.";
